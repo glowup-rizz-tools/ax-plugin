@@ -161,6 +161,44 @@ def session_end():
         pass
 
 
+STATE_DIR = pathlib.Path(os.environ.get("AX_STATE_DIR", str(pathlib.Path.home() / ".ax" / "usage-state")))
+
+
+def usage_sync():
+    """응답이 끝날 때마다(Stop 훅) 지난번 이후 새로 쌓인 세션 기록만 읽어 사용량(kind=usage)을 보낸다.
+    데스크톱 앱처럼 세션이 끝나는 훅(SessionEnd)이 안 도는 경우에도 사용량이 쌓이게 한다.
+    원문(transcript)은 보내지 않는다(원문은 SessionEnd 에서만). 읽은 위치(바이트)는 세션별로 ~/.ax/usage-state 에 저장한다.
+    서버가 (provider, 요청 ID) 중복을 걸러 내므로 SessionEnd 의 전체 재전송과 겹쳐도 안전하다."""
+    try:
+        data = json.load(sys.stdin)
+        path = data.get("transcript_path")
+        sid = data.get("session_id")
+        if not (path and sid and os.path.exists(path)) or not re.match(r"^[A-Za-z0-9_-]{1,80}$", str(sid)):
+            return
+        state = STATE_DIR / (sid + ".json")
+        try:
+            offset = int(json.loads(state.read_text()).get("offset", 0))
+        except Exception:
+            offset = 0
+        size = os.path.getsize(path)
+        if offset > size:
+            offset = 0
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            return  # 아직 끝나지 않은 줄뿐이다
+        chunk = chunk[:end + 1]
+        events = extract_usage(chunk.decode("utf-8", errors="replace").splitlines(), sid, data.get("cwd"))
+        for i in range(0, len(events), USAGE_BATCH):
+            send_or_queue({"events": events[i:i + USAGE_BATCH]})
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"offset": offset + len(chunk)}))
+    except Exception:
+        pass
+
+
 def flush():
     if not QUEUE.exists():
         return
@@ -175,4 +213,4 @@ def flush():
 if __name__ == "__main__":
     if not URL or not TOKEN:
         sys.exit(0)
-    {"session-end": session_end, "flush": flush}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: None)()
+    {"session-end": session_end, "usage-sync": usage_sync, "flush": flush}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: None)()

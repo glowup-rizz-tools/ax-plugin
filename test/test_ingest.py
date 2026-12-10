@@ -116,6 +116,25 @@ class T(unittest.TestCase):
             self.assertEqual(sum(1 for p in sent if p.get("kind") == "transcript"), 1)
             self.assertEqual(len(list(pathlib.Path(q).glob("*.json"))), 4)  # 사용량 3 + 원문 1
 
+    def test_usage_sync_incremental(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        with tempfile.TemporaryDirectory() as q:
+            ing.STATE_DIR = pathlib.Path(q) / "state"
+            f = pathlib.Path(q) / "t.jsonl"
+            hook = lambda: __import__("io").StringIO(json.dumps({"session_id": SID, "transcript_path": str(f)}))
+            f.write_text(asst("a", usage=U(1, 1)) + "\n" + asst("b", usage=U(2, 2)) + "\n", encoding="utf8")
+            sys.stdin = hook(); ing.usage_sync()
+            self.assertEqual([e["provider_request_id"] for p in sent for e in p["events"]], ["a", "b"])
+            sent.clear()
+            sys.stdin = hook(); ing.usage_sync()   # 새 줄 없음 -> 보내지 않음
+            self.assertEqual(sent, [])
+            with open(f, "a", encoding="utf8") as h:
+                h.write(asst("c", usage=U(3, 3)) + "\n" + asst("d", usage=U(4, 4)))  # 마지막 줄은 아직 덜 쓰임
+            sys.stdin = hook(); ing.usage_sync()
+            self.assertEqual([e["provider_request_id"] for p in sent for e in p["events"]], ["c"])
+            self.assertFalse(any(p.get("kind") == "transcript" for p in sent))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

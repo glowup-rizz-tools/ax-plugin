@@ -1,6 +1,6 @@
 {
   "name": "ax-agent-kit",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "AX 공통 플랫폼 회사 스킬: 도구 만들기(ax-create)와 배포(ax-deploy). 시험 단계(v0.1).",
   "author": {
     "name": "GLOW UP RIZZ 개발팀"
