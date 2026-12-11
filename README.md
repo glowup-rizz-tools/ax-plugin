@@ -13,6 +13,7 @@
 | 도구 만들고 배포 | `ax-create`, `ax-deploy` | [도구 만들기와 배포](docs/03-create-and-deploy.md) |
 | 내 사용량·수집 상태 | `ax-operate` | [사용량과 원문 수집 안내](docs/04-usage-and-records.md) |
 | 막혔을 때 | 증상별 해결 | [문제 해결](docs/05-troubleshooting.md) |
+| 한도·업데이트·점검 때 영향 | 알아 둘 제한과 운영 안내 | [한도와 운영 안내](docs/06-limits-and-operations.md) |
 | 개발팀 표준 | 스택·계층·인계 규칙 | [standards/](standards/) |
 | 시험 참여(실무자용) | 설치 한 줄 → 로그인 → 도구 만들기·배포 | [시험 참여 안내](docs/07-test-guide.md) |
 

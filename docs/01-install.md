@@ -10,10 +10,14 @@
    /plugin install ax-agent-kit@ax-agent-kit
    ```
    설치가 끝나면 Claude Code를 다시 시작합니다. `/plugin`에서 `ax-agent-kit`이 켜져 있는지 확인하세요.
-3. **로그인** — Claude Code에 "AX 시작"이라고 말하면 안내가 나옵니다. 회사 이메일과 비밀번호를 한 번 입력하면 끝입니다([로그인](02-login-and-setup.md)).
+3. **로그인** — Claude Code에 "AX 시작"이라고 말하면 브라우저가 열립니다. 회사 슬랙 계정으로 한 번 로그인하면 끝입니다([로그인](02-login-and-setup.md)).
 
 ## 업데이트·되돌리기
-- 새 버전은 관리자가 태그로 배포합니다. `/plugin`에서 업데이트하세요.
+- 새 버전이 나와도 **자동으로 바뀌지 않습니다.** 아래 순서로 직접 업데이트하세요.
+  1. Claude Code에서 `/plugin marketplace update ax-agent-kit` 실행(목록을 먼저 새로 고치지 않으면 "최신"으로 보입니다)
+  2. `/plugin`에서 `ax-agent-kit` 업데이트
+  3. Claude Code를 껐다 켜기
+- 현재 권장 버전은 **0.3.1 이상**입니다.
 - 문제가 있으면 개발팀이 이전 버전으로 되돌립니다.
 
 > 등록 단계에서 접근이 거부되면 [문제 해결](05-troubleshooting.md)을 보세요.
