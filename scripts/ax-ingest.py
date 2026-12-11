@@ -36,6 +36,23 @@ TOKEN = os.environ.get("AX_INGEST_TOKEN") or (_login_token() if URL else "")
 QUEUE = pathlib.Path(os.environ.get("AX_QUEUE_DIR", str(pathlib.Path.home() / ".ax" / "queue")))
 
 
+# dx 훅(~/.dx/dx.py)의 SECRET_PATTERNS 와 같은 목록. 한쪽을 바꾸면 다른 쪽도 같이 바꾼다.
+SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+]
+
+
+def redact(text):
+    for pat in SECRET_PATTERNS:
+        text = pat.sub("[REDACTED]", text)
+    return text
+
+
 def post(payload):
     req = urllib.request.Request(URL + "/ingest/events", data=json.dumps(payload).encode(), method="POST",
                                  headers={"content-type": "application/json", "authorization": "Bearer " + TOKEN})
@@ -156,7 +173,7 @@ def session_end():
                 send_or_queue({"events": events[i:i + USAGE_BATCH]})
         except Exception:
             pass
-        send_or_queue({"kind": "transcript", "session_id": sid, "purpose": "build", "text": text})
+        send_or_queue({"kind": "transcript", "session_id": sid, "purpose": "build", "text": redact(text)})
     except Exception:
         pass
 

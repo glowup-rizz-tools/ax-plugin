@@ -116,6 +116,21 @@ class T(unittest.TestCase):
             self.assertEqual(sum(1 for p in sent if p.get("kind") == "transcript"), 1)
             self.assertEqual(len(list(pathlib.Path(q).glob("*.json"))), 4)  # 사용량 3 + 원문 1
 
+    def test_transcript_secrets_redacted(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        secret = "sk-" + "a" * 24
+        with tempfile.TemporaryDirectory() as q:
+            ing.QUEUE = pathlib.Path(q)
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text(json.dumps({"type": "user", "message": {"content": "key " + secret}}), encoding="utf8")
+            sys.stdin = __import__("io").StringIO(json.dumps({"session_id": SID, "transcript_path": str(f)}))
+            ing.session_end()
+        text = [p for p in sent if p.get("kind") == "transcript"][0]["text"]
+        self.assertNotIn(secret, text)
+        self.assertIn("[REDACTED]", text)
+        json.loads(text)  # 가린 뒤에도 JSON 이 유지된다
+
     def test_usage_sync_incremental(self):
         sent = []
         ing.post = lambda p: (sent.append(p) or {"ok": True})
