@@ -32,8 +32,11 @@ ko = {"owner": "내가 만듦", "editor": "수정 가능", "user": "사용만"}
 if not rows:
     print("아직 스킬이 없습니다. 만든 스킬은 ax-skill push 로 올릴 수 있습니다.")
 for r in rows:
-    print("%-28s %-8s 담당 %-24s v%s  %s" % (r.get("skill_id", ""), ko.get(r.get("role"), r.get("role", "")),
-          r.get("owner", ""), str(r.get("version", ""))[:8], r.get("description", "")))
+    v = str(r.get("version") or "-")[:8]
+    if v[:1].isdigit():
+        v = "v" + v   # 서버가 'v2' 꼴이면 그대로, 숫자만 오면 v를 붙인다
+    print("%-28s %-8s 담당 %-24s %s  %s" % (r.get("skill_id", ""), ko.get(r.get("role"), r.get("role", "")),
+          r.get("owner", ""), v, r.get("description", "")))
 PY
   ;;
 

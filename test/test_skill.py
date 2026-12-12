@@ -103,7 +103,9 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(DB["sk-demo"]["owner"], "owner@x.com")
         self.assertEqual([f["path"] for f in DB["sk-demo"]["files"]], ["SKILL.md"])
-        self.assertIn("sk-demo", self.sh("owner", "list")[1])
+        listing = self.sh("owner", "list")[1]
+        self.assertIn("sk-demo", listing)
+        self.assertNotIn("vv", listing)   # 서버가 'v1' 꼴 버전을 주면 v를 또 붙이지 않는다
 
     def test_02_secret_and_pii_blocked_before_sending(self):
         for label, content in (("비밀키", "키: " + SECRET), ("주민번호", "예시 " + RRN)):
