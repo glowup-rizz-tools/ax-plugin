@@ -16,6 +16,7 @@
 | Aside 처음 연결 | `ax-aside`(점검, 등록, 안전 수칙) | [Aside 연결](docs/09-aside.md) |
 | 스킬 서버 API 규격(개발팀용) | `ax-skill`이 서버에 기대하는 호출·권한·점검 | [스킬 서버 API](docs/10-skill-server-api.md) |
 | 원문 수집 동의·고지 초안 | 법무 검토 전 초안(확정 아님) | [동의·고지 초안](docs/11-consent-draft.md) |
+| 현재 상태·확인 범위(개발팀용) | 운영에 반영된 것, 확인한 것, 아직 확인하지 못한 것 | [현재 상태와 확인 범위](docs/12-status.md) |
 | 막혔을 때 | 증상별 해결 | [문제 해결](docs/05-troubleshooting.md) |
 | 한도·업데이트·점검 때 영향 | 알아 둘 제한과 운영 안내 | [한도와 운영 안내](docs/06-limits-and-operations.md) |
 | 개발팀 표준 | 스택·계층·인계 규칙 | [standards/](standards/) |
