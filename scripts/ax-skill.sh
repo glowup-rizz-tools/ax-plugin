@@ -13,6 +13,9 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 PACK="$AX_ROOT/scripts/ax-skill-pack.py"
+# Git Bash(MSYS)는 "@/tmp/..." 같은 curl 인자를 Windows 경로로 바꿔 주지 않을 수 있어, 있으면 Windows식 경로(C:/...)로 바꿔 쓴다.
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+uid() { id -u 2>/dev/null || echo "${USERNAME:-${USER:-0}}"; }
 SKILLS_DIR="${AX_SKILLS_DIR:-$HOME/.claude/skills}"
 valid_skill_id() { [[ "$1" =~ ^sk-[a-z0-9-]{2,40}$ ]] || die "스킬 이름은 'sk-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: $1"; }
 USAGE="사용법: ax-skill.sh list | push <skill_id> [폴더] | pull <skill_id> [폴더] | share <skill_id> list|use|edit|remove|clear [이메일...]"
@@ -51,7 +54,7 @@ push)
            *) die "이 스킬은 사용 권한만 있어서 올릴 수 없습니다. 수정은 만든 사람($(jget "$meta" owner))에게 수정 권한을 요청하세요." ;;
          esac ;;
     404) body=$(pyx -c 'import json,sys;print(json.dumps({"skill_id":sys.argv[1],"description":sys.argv[2]}, ensure_ascii=False))' "$id" "$desc")
-         r=$(api POST /skills "$body" -H "Idempotency-Key: skill-$id-$(id -u)"); s2=$(api_status)
+         r=$(api POST /skills "$body" -H "Idempotency-Key: skill-$id-$(uid)"); s2=$(api_status)
          case "$s2" in
            200|201) echo "  새 스킬로 등록했습니다. 만든 사람은 나입니다." ;;
            409) die "이미 다른 사람이 쓰는 이름입니다. 다른 이름을 고르세요: $id" ;;
@@ -62,7 +65,7 @@ push)
   esac
 
   echo "[3/3] 소스 올리기"
-  resp=$(api PUT "/skills/$id/source" "@$payload"); st=$(api_status)
+  resp=$(api PUT "/skills/$id/source" "@$(winpath "$payload")"); st=$(api_status)
   case "$st" in
     200) ver=$(jget "$resp" version)
          pyx "$PACK" stamp "$dir" "$id" "$ver"

@@ -131,6 +131,62 @@ class T(unittest.TestCase):
         self.assertIn("[REDACTED]", text)
         json.loads(text)  # 가린 뒤에도 JSON 이 유지된다
 
+    # ── 한국 개인정보 필터. 시험 값은 모두 합성값이고, 소스에는 쪼개 적는다.
+    @staticmethod
+    def _rrn(front="900101", gender="1", mid="23456"):
+        d = front + gender + mid
+        w = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
+        return d + str((11 - sum(int(a) * b for a, b in zip(d, w)) % 11) % 10)
+
+    def test_pii_rrn_redacted(self):
+        r = self._rrn()
+        out = ing.redact("주민번호 " + r[:6] + "-" + r[6:] + " 입니다")
+        self.assertEqual(out, "주민번호 [REDACTED] 입니다")
+        # 하이픈 없이 붙은 값은 검증값이 맞을 때만 가린다
+        self.assertEqual(ing.redact("번호 " + r + " 끝"), "번호 [REDACTED] 끝")
+        bad = r[:12] + str((int(r[12]) + 1) % 10)
+        self.assertEqual(ing.redact("번호 " + bad), "번호 " + bad)
+
+    def test_pii_card_redacted(self):
+        c = "4111" + "1111" + "1111" + "1111"
+        self.assertEqual(ing.redact("카드 " + c + " 결제"), "카드 [REDACTED] 결제")
+        self.assertEqual(ing.redact("카드 " + " ".join(c[i:i + 4] for i in range(0, 16, 4))), "카드 [REDACTED]")
+        self.assertEqual(ing.redact("카드" + "-".join(c[i:i + 4] for i in range(0, 16, 4)) + "."), "카드[REDACTED].")
+        amex = "3782" + " " + "822463" + " " + "10005"
+        self.assertEqual(ing.redact(amex), "[REDACTED]")
+
+    def test_pii_otp_redacted(self):
+        self.assertEqual(ing.redact("인증번호는 " + "123" + "456" + "입니다"), "인증번호는 [REDACTED]입니다")
+        self.assertEqual(ing.redact("OTP: " + "48" + "21"), "OTP: [REDACTED]")
+        self.assertEqual(ing.redact("Your verification code is " + "7" + "3" + "9" + "1" + "0" + "2"), "Your verification code is [REDACTED]")
+        # JSON 안에서 따옴표 이스케이프가 있어도 가리고, JSON 은 유지된다
+        raw = json.dumps({"message": {"content": "인증번호 " + "55" + "5566"}}, ensure_ascii=False)
+        self.assertIn("[REDACTED]", ing.redact(raw)); json.loads(ing.redact(raw))
+        raw2 = json.dumps({"text": 'OTP": "' + "98" + "7654" + '"'})
+        json.loads(ing.redact(raw2)); self.assertNotIn("987654", ing.redact(raw2))
+
+    def test_pii_no_false_positives(self):
+        keep = [
+            "주문번호 " + "2026" + "1212" + "0001234",                 # 일반 긴 숫자
+            "ts " + "17" + "01234567890",                             # epoch 밀리초(13자리)
+            "ts " + "17" + "65432100000",
+            "20261212 에 배포", "version 12.26.1210.2014 빌드",
+            "id 12345678-1234-1234-1234-123456789012",                # UUID
+            "id 9f8e7d6c-" + "4111" + "-4111-" + "1111-111111111111",  # UUID 일부가 카드처럼 보여도 유지
+            "번호 " + "4111" + "1111" + "1111" + "1112",                # Luhn 불통과 16자리
+            "번호 " + "1234" + "5678" + "9012" + "3456",                # 첫 자리 1 + Luhn 불통과
+            "번호 1111 2222 3333 4444 5555 6666 7777",                # 숫자 목록
+            "휴대전화 010-1234-5678",                                   # 전화번호는 가리지 않는다
+            "인증번호를 입력하세요", "OTP 사용법 12", "코드 1234",         # 키워드 뒤에 숫자 없음 / 키워드 없음
+            "hotpot 123456",
+        ]
+        for t in keep:
+            self.assertEqual(ing.redact(t), t, t)
+
+    def test_pii_filter_removal_is_detected(self):
+        # 필터를 빼면 위 시험이 실패해야 한다는 것을 확인하는 보조 시험(필터가 목록에 3개 있는지)
+        self.assertEqual(len(ing.PII_FILTERS), 3)
+
     def test_usage_sync_incremental(self):
         sent = []
         ing.post = lambda p: (sent.append(p) or {"ok": True})

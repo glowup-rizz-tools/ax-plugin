@@ -11,7 +11,7 @@
       "name": "ax-agent-kit",
       "source": "./",
       "description": "AX 도구 만들기·배포·사용량 확인과 대화 원문 수집 연동(시험 v0.1)",
-      "version": "0.4.0"
+      "version": "0.5.0"
     }
   ]
 }

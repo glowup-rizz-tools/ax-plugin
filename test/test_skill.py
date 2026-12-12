@@ -1,6 +1,6 @@
 """ax-skill.sh / ax-skill-pack.py 시험. 회사 서버 대신 이 파일 안의 임시 서버(권한 규칙만 흉내)를 쓴다.
 실제 서버와의 연동은 이 시험으로 확인되지 않는다. 사용: python3 -I test/test_skill.py"""
-import base64, json, os, pathlib, shutil, subprocess, tempfile, threading, unittest
+import base64, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -88,7 +88,7 @@ class T(unittest.TestCase):
     def sh(self, who, *args, env=None, home=None):
         e = dict(os.environ, AX_API_URL=self.url, AX_API_TOKEN="t-" + who, AX_SKILLS_DIR=home or os.path.join(self.tmp, who))
         e.update(env or {})
-        r = subprocess.run(["bash", SH, *args], capture_output=True, text=True, env=e)
+        r = subprocess.run(["bash", SH, *args], capture_output=True, text=True, encoding="utf-8", env=e)
         return r.returncode, r.stdout + r.stderr
 
     def make(self, who, sid, extra=None, desc="테스트 스킬입니다"):
@@ -184,9 +184,9 @@ class T(unittest.TestCase):
                 src = pathlib.Path(self.tmp, "r.json")
                 files = [{"path": "SKILL.md", "content_base64": base64.b64encode(b"x").decode()},
                          {"path": bad, "content_base64": base64.b64encode(b"x").decode()}]
-                src.write_text(json.dumps({"version": "v1", "files": files}))
+                src.write_text(json.dumps({"version": "v1", "files": files}), encoding="utf-8")
                 dest = pathlib.Path(self.tmp, "out", "sk-demo")
-                r = subprocess.run(["python3", PACK, "unpack", str(src), str(dest), "sk-demo"], capture_output=True, text=True)
+                r = subprocess.run([sys.executable, "-I", PACK, "unpack", str(src), str(dest), "sk-demo"], capture_output=True, text=True, encoding="utf-8")
                 self.assertNotEqual(r.returncode, 0); self.assertFalse(dest.exists())
                 self.assertFalse(pathlib.Path(self.tmp, "evil.md").exists())
 
@@ -196,8 +196,55 @@ class T(unittest.TestCase):
 
     def test_11_unauthenticated_is_rejected(self):
         e = dict(os.environ, AX_API_URL=self.url, AX_API_TOKEN="bad", AX_SKILLS_DIR=self.tmp)
-        r = subprocess.run(["bash", SH, "list"], capture_output=True, text=True, env=e)
+        r = subprocess.run(["bash", SH, "list"], capture_output=True, text=True, encoding="utf-8", env=e)
         self.assertNotEqual(r.returncode, 0); self.assertIn("로그인", r.stdout + r.stderr)
+
+
+    # ---- 다른 운영체제(Windows 등)에서 깨질 수 있는 부분. 이 컴퓨터(macOS)에서 가정을 흉내 내 확인한 것이다 ----
+    def unpack(self, files, dest=None, extra=()):
+        src = pathlib.Path(self.tmp, "r.json")
+        src.write_text(json.dumps({"version": "v1", "files": [{"path": p, "content_base64": base64.b64encode(b"x").decode()} for p in files]}), encoding="utf-8")
+        dest = dest or str(pathlib.Path(self.tmp, "out", "sk-demo"))
+        r = subprocess.run([sys.executable, "-I", PACK, "unpack", str(src), dest, "sk-demo", *extra], capture_output=True, text=True, encoding="utf-8")
+        return r, dest
+
+    def test_12_unpack_rejects_windows_unsafe_names(self):
+        for bad in ("a:b.md", "CON.md", "nul", "x.", "a b /c.md", "q?.md", "a|b.md", "lpt1.txt", "d/aux.md"):
+            with self.subTest(bad):
+                r, dest = self.unpack(["SKILL.md", bad]); self.assertNotEqual(r.returncode, 0); self.assertFalse(os.path.exists(dest))
+
+    def test_13_unpack_rejects_case_collision(self):
+        r, dest = self.unpack(["SKILL.md", "notes.md", "Notes.md"]); self.assertNotEqual(r.returncode, 0); self.assertFalse(os.path.exists(dest))
+
+    def test_14_push_rejects_names_other_oses_cannot_receive(self):
+        d = self.make("owner", "sk-demo", {"a:b.md": "x"} if os.name != "nt" else {})
+        if os.name == "nt": self.skipTest("Windows에서는 ':' 이름 파일을 만들 수 없다")
+        rc, out = self.sh("owner", "push", "sk-demo"); self.assertNotEqual(rc, 0); self.assertIn("a:b.md", out); self.assertEqual(DB, {})
+
+    def test_15_skill_md_with_bom_and_crlf_is_accepted(self):
+        d = self.make("owner", "sk-demo")
+        (d / "SKILL.md").write_bytes("\ufeff---\r\nname: sk-demo\r\ndescription: 메모장으로 만든 스킬\r\n---\r\n본문\r\n".encode("utf-8"))
+        rc, out = self.sh("owner", "push", "sk-demo"); self.assertEqual(rc, 0, out)
+
+    def test_16_os_junk_files_are_not_uploaded(self):
+        d = self.make("owner", "sk-demo"); (d / "Thumbs.db").write_bytes(b"\x00\xff\xfe"); (d / ".DS_Store").write_bytes(b"\x00\xff")
+        (d / "desktop.ini").write_bytes(b"\xff\xfe\x00")
+        rc, out = self.sh("owner", "push", "sk-demo"); self.assertEqual(rc, 0, out)
+
+    def test_17_unpack_handles_trailing_separator_and_keeps_old_on_replace(self):
+        r, dest = self.unpack(["SKILL.md"], dest=str(pathlib.Path(self.tmp, "out", "sk-demo")) + "/"); self.assertEqual(r.returncode, 0, r.stderr)
+        d = pathlib.Path(self.tmp, "out", "sk-demo"); self.assertTrue((d / "SKILL.md").exists()); self.assertFalse(pathlib.Path(self.tmp, "out", "sk-demo.ax-tmp").exists())
+        (d / "SKILL.md").chmod(0o444)          # 읽기 전용이어도 바꿔 끼울 수 있어야 한다(Windows의 읽기 전용 속성 대비)
+        r, _ = self.unpack(["SKILL.md", "b.md"], dest=str(d), extra=("force",)); self.assertEqual(r.returncode, 0, r.stderr)
+        r, _ = self.unpack(["SKILL.md", "c.md"], dest=str(d), extra=("force",)); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((d / "c.md").exists()); self.assertTrue(pathlib.Path(self.tmp, "out", "sk-demo.ax-backup", "b.md").exists())
+
+    def test_18_stale_tmp_link_is_not_followed(self):
+        if os.name == "nt": self.skipTest("링크 만들기 권한이 필요하다")
+        out = pathlib.Path(self.tmp, "out"); out.mkdir(); victim = pathlib.Path(self.tmp, "victim"); victim.mkdir(); (victim / "keep.txt").write_text("k")
+        os.symlink(victim, out / "sk-demo.ax-tmp")
+        r, dest = self.unpack(["SKILL.md"]); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((victim / "keep.txt").exists()); self.assertFalse((victim / "SKILL.md").exists())
 
 
 if __name__ == "__main__":

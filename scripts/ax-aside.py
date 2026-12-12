@@ -12,7 +12,14 @@
 등록할 때 파일은 먼저 .ax-backup 으로 복사해 두고, 임시 파일에 쓴 뒤 바꿔 끼운다.
 환경 변수(시험용): AX_ASIDE_BIN, AX_CLAUDE_JSON, AX_DESKTOP_CONFIG
 """
-import json, os, platform, shutil, subprocess, sys, tempfile
+import glob, json, os, platform, shutil, subprocess, sys, tempfile, time
+
+# Windows 콘솔(cp949 등)에서 한글·기호 출력이 오류 나지 않게 UTF-8로 고정한다.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 SERVERS = {"aside": ["mcp"], "aside-computer": ["mcp", "--computer-use"]}
 
@@ -24,7 +31,7 @@ def find_aside():
     w = shutil.which("aside")
     if w:
         return w
-    for c in ("~/.local/bin/aside", "/usr/local/bin/aside", "/opt/homebrew/bin/aside"):
+    for c in ("~/.local/bin/aside", "~/.local/bin/aside.exe", "/usr/local/bin/aside", "/opt/homebrew/bin/aside"):
         c = os.path.expanduser(c)
         if os.path.exists(c):
             return c
@@ -32,7 +39,13 @@ def find_aside():
 
 
 def claude_json():
-    return os.environ.get("AX_CLAUDE_JSON") or os.path.expanduser("~/.claude.json")
+    p = os.environ.get("AX_CLAUDE_JSON")
+    if p:
+        return p
+    d = os.environ.get("CLAUDE_CONFIG_DIR")        # Claude Code는 이 변수가 있으면 설정을 그 폴더에 둔다
+    if d:
+        return os.path.join(os.path.expanduser(d), ".claude.json")
+    return os.path.expanduser("~/.claude.json")
 
 
 def desktop_cfg():
@@ -43,8 +56,17 @@ def desktop_cfg():
     if s == "Darwin":
         return os.path.expanduser("~/Library/Application Support/Claude/claude_desktop_config.json")
     if s == "Windows":
-        return os.path.join(os.environ.get("APPDATA", ""), "Claude", "claude_desktop_config.json")
-    return os.path.expanduser("~/.config/Claude/claude_desktop_config.json")
+        roaming = os.environ.get("APPDATA") or os.path.expanduser("~/AppData/Roaming")
+        std = os.path.join(roaming, "Claude", "claude_desktop_config.json")
+        if not os.path.isdir(os.path.dirname(std)):
+            # 스토어(MSIX)로 설치한 앱은 설정을 패키지 폴더 안에 둔다(코드로만 확인, 실제 Windows에서는 실행 못 해 봄)
+            local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+            hits = glob.glob(os.path.join(local, "Packages", "Claude_*", "LocalCache", "Roaming", "Claude"))
+            if hits:
+                return os.path.join(hits[0], "claude_desktop_config.json")
+        return std
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "Claude", "claude_desktop_config.json")
 
 
 def load(path):
@@ -52,7 +74,7 @@ def load(path):
     if not os.path.exists(path):
         return {}, None
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:        # 메모장이 붙이는 BOM 허용
             d = json.load(f)
         if not isinstance(d, dict):
             return None, "최상위가 객체가 아닙니다"
@@ -66,7 +88,7 @@ def aside_cmd(*args, timeout=15):
     if not b:
         return None
     try:
-        r = subprocess.run([b, *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([b, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except Exception:
         return None
@@ -119,6 +141,7 @@ def cmd_check():
 
 
 def write_atomic(path, data):
+    path = os.path.realpath(path)        # 설정 파일이 링크(dotfiles 관리 등)여도 링크를 끊지 않고 원래 파일을 고친다
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     if os.path.exists(path):
@@ -132,7 +155,14 @@ def write_atomic(path, data):
             os.chmod(tmp, os.stat(path).st_mode & 0o777)
         except OSError:
             pass
-        os.replace(tmp, path)
+        for i in range(5):               # Windows는 앱이 파일을 열고 있으면 잠시 바꿔 끼우지 못한다
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.4)
     except Exception:
         try:
             os.unlink(tmp)
@@ -165,7 +195,11 @@ def register_one(label, path, names, desktop, binpath):
         print("[등록] %s: %s" % (label, n))
     if changed:
         cfg["mcpServers"] = ms
-        write_atomic(path, cfg)
+        try:
+            write_atomic(path, cfg)
+        except OSError as e:
+            print("[중단] %s 설정 파일에 쓰지 못했습니다(%s). 그 앱을 완전히 종료한 뒤 다시 실행하세요. 원본은 그대로입니다." % (label, type(e).__name__))
+            return False
         if os.path.exists(path + ".ax-backup"):
             print("       (원본은 %s.ax-backup 에 남겼습니다)" % path)
     return True

@@ -37,6 +37,7 @@ QUEUE = pathlib.Path(os.environ.get("AX_QUEUE_DIR", str(pathlib.Path.home() / ".
 
 
 # dx 훅(~/.dx/dx.py)의 SECRET_PATTERNS 와 같은 목록. 한쪽을 바꾸면 다른 쪽도 같이 바꾼다.
+# (아래 개인정보 필터 PII_FILTERS 는 ax 훅 전용이다. dx 훅에는 없다.)
 SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
@@ -47,9 +48,53 @@ SECRET_PATTERNS = [
 ]
 
 
+# ── 한국 개인정보 필터(ax 훅 전용). 오탐을 줄이려고 형식·검증값을 확인한 것만 가린다. 휴대전화번호는 오탐·훼손 우려로 가리지 않는다.
+_NB = r"(?<![A-Za-z0-9_-])"   # 앞뒤가 영문·숫자·밑줄·하이픈이면 다른 값의 일부(UUID, 버전 문자열 등)로 보고 건너뛴다(한글은 허용)
+_NA = r"(?![A-Za-z0-9_-])"
+_RRN = re.compile(r"(?<!\d)(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(-?)([1-8]\d{6})(?!\d)")
+_CARD = re.compile(_NB + r"(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{5})" + _NA)
+_OTP = re.compile(r"((?<![A-Za-z])(?:OTP|verification\s+code|one[- ]time\s+(?:code|password))(?![A-Za-z])|인증\s?(?:번호|코드))"
+                  r"((?:\s|[:：=\[(\\\"'「]|은|는|이|가|is|are)*)(\d{4,8})(?!\d)", re.I)
+
+
+def _luhn(digits):
+    t = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        t += d
+    return t % 10 == 0
+
+
+def _rrn_sub(m):
+    if not m.group(2):  # 하이픈 없이 붙은 13자리는 epoch 밀리초 등과 헷갈리므로 검증값이 맞을 때만 가린다
+        d = m.group(1) + m.group(3)
+        w = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
+        if (11 - sum(int(a) * b for a, b in zip(d[:12], w)) % 11) % 10 != int(d[12]):
+            return m.group(0)
+    return "[REDACTED]"
+
+
+def _card_sub(m):
+    digits = re.sub(r"\D", "", m.group(0))
+    if 13 <= len(digits) <= 19 and digits[0] in "34569" and _luhn(digits):
+        return "[REDACTED]"
+    return m.group(0)
+
+
+PII_FILTERS = [
+    (_RRN, _rrn_sub),
+    (_CARD, _card_sub),
+    (_OTP, lambda m: m.group(1) + m.group(2) + "[REDACTED]"),
+]
+
+
 def redact(text):
     for pat in SECRET_PATTERNS:
         text = pat.sub("[REDACTED]", text)
+    for pat, fn in PII_FILTERS:
+        text = pat.sub(fn, text)
     return text
 
 

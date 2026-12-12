@@ -6,13 +6,20 @@
   ax-skill-pack.py stamp <폴더> <skill_id> <버전>                    올린 직후 "내가 마지막으로 본 버전"과 파일 해시를 기록
   ax-skill-pack.py unpack <받은.json> <폴더> <skill_id> [force]       받은 묶음을 폴더로 풀기(로컬 수정이 있으면 거부)
 """
-import base64, hashlib, json, os, re, shutil, sys
+import base64, hashlib, json, os, re, shutil, stat, sys
+
+# Windows 콘솔(cp949 등)에서 한글·기호 출력이 깨지거나 오류가 나지 않게 UTF-8로 고정한다.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 SKILL_ID = re.compile(r"^sk-[a-z0-9-]{2,40}$")
 META = ".ax-skill"
 MAX_FILES, MAX_BYTES = 40, 1024 * 1024
 SKIP_DIRS = {".git", "node_modules", "__pycache__"}
-SKIP_FILES = {".DS_Store", META}
+SKIP_FILES = {".DS_Store", "Thumbs.db", "desktop.ini", META}   # 운영체제가 만든 잡파일(바이너리라 올리기 점검에 걸린다)
 TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv"}
 
 # 올리기 전 점검 규칙. 걸리면 서버로 보내지 않는다. 값은 화면에 출력하지 않고 종류와 위치만 알린다.
@@ -41,7 +48,7 @@ def sha(b):
 
 def frontmatter(text):
     """SKILL.md 맨 위 --- 블록에서 name, description 을 꺼낸다(한 줄 값만 지원)."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.lstrip("\ufeff").replace("\r\n", "\n").split("\n")   # 메모장 등이 붙이는 BOM 허용
     if not lines or lines[0].strip() != "---":
         return {}
     out = {}
@@ -80,6 +87,12 @@ def validate(folder, skill_id):
     names = [n for n, _ in files]
     if "SKILL.md" not in names:
         fail("SKILL.md 가 없습니다: %s" % folder)
+    for n in names:             # 올린 스킬을 다른 운영체제에서 받을 때 막히지 않도록 올릴 때 같은 규칙으로 점검한다
+        if not safe_rel(n):
+            fail("파일 이름을 다른 컴퓨터(Windows 등)에서 받지 못할 수 있습니다: %s (이름에 : * ? \" < > | 가 있거나 끝이 점·공백이거나 CON·NUL 같은 예약어)" % n)
+    lows = [n.lower() for n in names]
+    if len(set(lows)) != len(lows):
+        fail("대소문자만 다른 같은 이름의 파일이 있습니다. 하나로 정리해 주세요.")
     if len(files) > MAX_FILES:
         fail("파일이 너무 많습니다(%d개, 최대 %d개)." % (len(files), MAX_FILES))
     total = sum(len(b) for _, b in files)
@@ -149,10 +162,37 @@ def cmd_stamp(a):
     write_meta(folder, skill_id, version, collect(folder))
 
 
+WIN_RESERVED = {"con", "prn", "aux", "nul", "clock$", *("com%d" % i for i in range(1, 10)), *("lpt%d" % i for i in range(1, 10))}
+
+
 def safe_rel(p):
+    """받은 경로가 폴더 밖으로 나가거나 Windows에서 문제가 되는 이름이면 거부한다(어느 운영체제에서 받아도 같은 규칙)."""
     if not isinstance(p, str) or not p or p.startswith("/") or "\\" in p or re.match(r"^[A-Za-z]:", p):
         return False
-    return all(part not in ("", ".", "..") for part in p.split("/"))
+    if "\x00" in p or re.search(r'[:*?"<>|\x00-\x1f]', p):          # ':' 는 NTFS 숨은 스트림(파일:스트림)도 막는다
+        return False
+    for part in p.split("/"):
+        if part in ("", ".", ".."):
+            return False
+        if part != part.rstrip(". ") :                               # Windows는 끝의 점·공백을 지워 다른 이름이 된다
+            return False
+        if part.split(".")[0].lower() in WIN_RESERVED:
+            return False
+    return True
+
+
+def rm_tree(path):
+    """폴더를 지운다. 링크면 링크만 지우고, Windows의 읽기 전용 파일도 지운다."""
+    if os.path.islink(path):
+        os.unlink(path)
+        return
+    def onerr(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=onerr)
 
 
 def local_changes(folder):
@@ -183,6 +223,12 @@ def cmd_unpack(a):
             fail("받은 파일 경로가 안전하지 않아 중단했습니다: %s" % rel)
     if "SKILL.md" not in [r for r, _ in files]:
         fail("받은 내용에 SKILL.md 가 없어 중단했습니다.")
+    seen = {}
+    for rel, _ in files:        # macOS·Windows는 대소문자를 구분하지 않아 a.md 와 A.md 가 서로 덮어쓴다
+        k = rel.lower()
+        if k in seen:
+            fail("대소문자만 다른 같은 이름의 파일이 있어 중단했습니다: %s, %s" % (seen[k], rel))
+        seen[k] = rel
     if os.path.exists(dest):
         meta = load_meta(dest)
         if not meta or meta.get("skill_id") != skill_id:
@@ -194,20 +240,35 @@ def cmd_unpack(a):
                 print("오류: 내 컴퓨터에서 고친 내용이 있어 덮어쓰지 않았습니다(고친 파일: %s)." % ", ".join(ch[:5]), file=sys.stderr)
                 print("      올리려면 ax-skill push, 서버 것으로 바꾸려면 AX_FORCE=1 로 다시 받으세요(지금 폴더는 %s.ax-backup 으로 남깁니다)." % dest, file=sys.stderr)
                 sys.exit(1)
-    tmp = dest.rstrip("/") + ".ax-tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
+    dest = dest.rstrip("/\\") or dest      # 끝의 / 또는 \ (Windows 경로)
+    tmp = dest + ".ax-tmp"
+    if os.path.lexists(tmp):
+        rm_tree(tmp)
     for rel, b in files:
         p = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as fh:
             fh.write(b)
     write_meta(tmp, skill_id, version, files)
-    if os.path.exists(dest):
-        bak = dest.rstrip("/") + ".ax-backup"
-        shutil.rmtree(bak, ignore_errors=True)
-        os.rename(dest, bak)
-    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
-    os.rename(tmp, dest)
+    bak = dest + ".ax-backup"
+    moved = False
+    try:
+        if os.path.lexists(dest):
+            if os.path.lexists(bak):
+                rm_tree(bak)
+            os.rename(dest, bak)
+            moved = True
+        os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+        os.rename(tmp, dest)
+    except OSError as e:
+        # Windows는 다른 프로그램이 폴더 안 파일을 열고 있으면 폴더 이름을 바꾸지 못한다. 원래 상태로 되돌린다.
+        if moved and not os.path.lexists(dest):
+            try:
+                os.rename(bak, dest)
+            except OSError:
+                pass
+        rm_tree(tmp) if os.path.lexists(tmp) else None
+        fail("폴더를 바꾸지 못했습니다(%s). 그 폴더를 열고 있는 프로그램을 닫고 다시 시도하세요. 기존 내용은 그대로입니다." % type(e).__name__)
     extra = [r for r, _ in files if os.path.splitext(r)[1].lower() not in TEXT_EXT]
     print("  받았습니다: %s (파일 %d개, 버전 %s)" % (dest, len(files), version[:12]))
     if extra:
