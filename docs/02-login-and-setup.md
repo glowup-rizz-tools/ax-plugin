@@ -16,7 +16,7 @@ bash "<플러그인 폴더>/scripts/run-py.sh" ax-login.py --status
 ```
 
 ## 수집 설정(관리되는 Claude Code)
-로그인만 되어 있으면 세션이 끝날 때 사용량과 대화 원문이 자동으로 쌓입니다. 따로 설정할 것은 없습니다. 확인 방법은 `ax-operate` 스킬에 "내 사용량 보여줘"라고 물으면 안내합니다.
+로그인만 되어 있으면 Claude가 답을 마칠 때마다(0.7.0부터 원문도) 사용량과 대화 원문이 자동으로 쌓입니다. 따로 설정할 것은 없습니다. 확인 방법은 `ax-operate` 스킬에 "내 사용량 보여줘"라고 물으면 안내합니다.
 
 ## Windows
 Windows에서는 Git for Windows(Git Bash)와 Python 3가 필요합니다. 안내의 `bash .../run-py.sh` 명령은 컴퓨터에 맞는 파이썬(`python3`, `python`, `py -3` 중 되는 것)을 알아서 찾아 실행하므로 `python3`가 없어도 됩니다. 파이썬이 없다는 안내가 나오면 https://www.python.org/downloads/ 에서 설치하고(첫 화면에서 `Add python.exe to PATH` 체크) Claude Code를 다시 시작하세요.

@@ -8,7 +8,7 @@
 토큰: 환경 변수 AX_INGEST_TOKEN > ax-login.py가 ~/.ax/credentials 에 저장한 토큰(만료 임박 시 자동 갱신).
 둘 중 하나라도 없으면 아무것도 하지 않는다(훅이 세션을 막지 않는다).
 """
-import json, os, re, sys, time, hashlib, pathlib, urllib.request
+import json, os, platform, re, sys, time, hashlib, pathlib, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -198,67 +198,208 @@ def extract_usage(lines, session_id=None, default_cwd=None):
     return out
 
 
+_down = False  # 한 번 실패하면 같은 실행 안에서는 더 시도하지 않고 바로 큐에 쌓는다(훅 제한 시간 안에 끝내려고)
+
+
 def send_or_queue(payload):
-    if post(payload) is None:
+    global _down
+    if _down or post(payload) is None:
+        _down = True
         enqueue(payload)
+
+
+# ── 원문 조각 보내기 ────────────────────────────────────────────────────────────────────
+# 원문은 세션이 끝날 때만이 아니라 답이 끝날 때마다(Stop) 새로 쌓인 줄만 조각으로 보낸다.
+# 데스크톱 앱처럼 SessionEnd 가 안 도는 경우, 비정상 종료, 5MB 를 넘는 긴 세션에서도 원문이 빠지지 않게 하려는 것이다.
+CHUNK_BYTES = 900_000   # 조각 하나의 원본 크기(서버 본문 상한 5MB 보다 훨씬 작게)
+MAX_STR = 100_000       # JSON 안의 문자열 하나가 이보다 길면 잘라 낸다(큰 도구 출력 등)
+SYNC_BUDGET = 20        # Stop 훅(제한 30초) 안에서 끝내려고 쓰는 시간(초). SessionEnd 에서는 제한 없이 끝까지 보낸다
+FORMAT = "claude-code-jsonl-v1"
+
+
+def _plugin_version():
+    try:
+        return str(json.loads((HERE.parent / ".claude-plugin" / "plugin.json").read_text()).get("version", ""))[:20]
+    except Exception:
+        return ""
+
+
+def _strip(o, st):
+    """이미지·문서의 base64 본문을 없애고 아주 긴 문자열을 자른다. JSON 구조는 그대로 둔다."""
+    if isinstance(o, dict):
+        if o.get("type") in ("image", "document"):
+            for c in (o.get("source"), o):
+                if isinstance(c, dict) and isinstance(c.get("data"), str) and len(c["data"]) > 200:
+                    c["data"] = "[%s omitted %d chars]" % (o["type"], len(c["data"]))
+                    st["images"] += 1
+        if isinstance(o.get("base64"), str) and len(o["base64"]) > 200:   # 도구 결과의 {"file": {"base64": ...}} 형태
+            o["base64"] = "[base64 omitted %d chars]" % len(o["base64"])
+            st["images"] += 1
+        for k in list(o):
+            o[k] = _strip(o[k], st)
+        return o
+    if isinstance(o, list):
+        return [_strip(v, st) for v in o]
+    if isinstance(o, str) and len(o) > MAX_STR:
+        st["truncated"] += len(o) - MAX_STR
+        return o[:MAX_STR] + "…[truncated %d chars]" % (len(o) - MAX_STR)
+    return o
+
+
+def sanitize_line(line, st):
+    """보통 줄은 그대로 둔다. 이미지 base64 가 있거나 아주 긴 줄만 구조를 유지한 채 줄인다."""
+    if len(line) <= MAX_STR and "base64" not in line:
+        return line
+    try:
+        out = json.dumps(_strip(json.loads(line), st), ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        out = line
+    if len(out) > CHUNK_BYTES // 3:  # 그래도 너무 크면(구조가 아닌 긴 줄 등) 앞부분만 둔다
+        st["truncated"] += len(out) - CHUNK_BYTES // 3
+        out = out[:CHUNK_BYTES // 3] + "…[truncated %d chars]" % (len(out) - CHUNK_BYTES // 3)
+    return out
+
+
+def _batches(chunk):
+    """바이트 덩어리를 줄 경계에서 CHUNK_BYTES 안팎의 (시작, 끝) 구간으로 나눈다. 한 줄이 더 길면 그 줄을 통째로 한 구간으로 둔다."""
+    pos, n = 0, len(chunk)
+    while pos < n:
+        end = min(pos + CHUNK_BYTES, n)
+        if end < n:
+            cut = chunk.rfind(b"\n", pos, end)
+            if cut >= pos:
+                end = cut + 1
+            else:
+                nl = chunk.find(b"\n", end)
+                end = n if nl < 0 else nl + 1
+        yield pos, end
+        pos = end
+
+
+def _meta(data, frm, to, st, final):
+    m = {"format": FORMAT, "plugin_version": _plugin_version(),
+         "client": (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "unknown")[:40],
+         "os": platform.system()[:20], "from_offset": frm, "to_offset": to, "final": bool(final)}
+    cwd = data.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        m["project"] = re.split(r"[\\/]", cwd.rstrip("\\/"))[-1][:80]
+    if st["images"]:
+        m["images_omitted"] = st["images"]
+    if st["truncated"]:
+        m["truncated_chars"] = st["truncated"]
+    return m
+
+
+STATE_DIR = pathlib.Path(os.environ.get("AX_STATE_DIR", str(pathlib.Path.home() / ".ax" / "usage-state")))
+_SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def _read_state(sid):
+    try:
+        d = json.loads((STATE_DIR / (sid + ".json")).read_text())
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_state(sid, st):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / (sid + ".json")).write_text(json.dumps(st))
+
+
+def _read_from(path, offset, final):
+    """offset 이후를 읽는다. 끝나지 않은 마지막 줄은 다음에 보내도록 남긴다(final 이면 그 줄도 보낸다)."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        chunk = f.read()
+    if not final:
+        end = chunk.rfind(b"\n")
+        chunk = chunk[:end + 1] if end >= 0 else b""
+    return chunk
+
+
+def sync_session(data, final=False):
+    """지난번 이후 새로 쌓인 세션 기록만 읽어 사용량과 원문 조각을 보낸다. 읽은 위치는 세션별로 저장한다.
+    서버가 사용량은 (제공자, 요청 ID), 원문은 (세션, 조각 위치) 로 중복을 걸러 내므로 다시 보내도 합계·내용이 늘지 않는다."""
+    path = data.get("transcript_path")
+    sid = data.get("session_id")
+    if not (path and sid and os.path.exists(path)) or not _SID_RE.match(str(sid)):
+        return
+    state = _read_state(sid)
+    size = os.path.getsize(path)
+    u_off = state.get("offset", 0) if isinstance(state.get("offset"), int) else 0
+    t_off = state.get("t_offset", 0) if isinstance(state.get("t_offset"), int) else 0
+    if u_off > size:
+        u_off = 0
+    if t_off > size:
+        t_off = 0
+    deadline = None if final else time.time() + SYNC_BUDGET
+    # 1) 사용량(토큰 수). 원문이 너무 커서 거절돼도 사용량은 쌓이도록 먼저, 따로 보낸다.
+    try:
+        chunk = _read_from(path, u_off, final)
+        if chunk:
+            events = extract_usage(chunk.decode("utf-8", errors="replace").splitlines(), sid, data.get("cwd"))
+            for i in range(0, len(events), USAGE_BATCH):
+                send_or_queue({"events": events[i:i + USAGE_BATCH]})
+            state["offset"] = u_off + len(chunk)
+            _write_state(sid, state)
+    except Exception:
+        pass
+    # 2) 원문 조각. 조각마다 읽은 위치를 저장해, 훅이 중간에 끊겨도 다음에 이어서 보낸다.
+    try:
+        chunk = _read_from(path, t_off, final)
+        for i, (a, b) in enumerate(_batches(chunk)):
+            if i and deadline and time.time() > deadline:  # 적어도 한 조각은 보내 진행이 멈추지 않게 한다
+                break
+            st = {"images": 0, "truncated": 0}
+            raw = chunk[a:b].decode("utf-8", errors="replace")
+            text = "\n".join(sanitize_line(l, st) for l in raw.split("\n"))
+            if not text.strip():
+                state["t_offset"] = t_off + b
+                _write_state(sid, state)
+                continue
+            send_or_queue({"kind": "transcript", "session_id": sid, "purpose": "build", "text": redact(text),
+                           "meta": _meta(data, t_off + a, t_off + b, st, final and b == len(chunk))})
+            state["t_offset"] = t_off + b
+            _write_state(sid, state)
+    except Exception:
+        pass
 
 
 def session_end():
     try:
-        data = json.load(sys.stdin)
-        path = data.get("transcript_path")
-        sid = data.get("session_id")
-        if not (path and sid and os.path.exists(path)):
-            return
-        text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
-        # 사용량 먼저: 원문이 너무 커서 거절돼도 사용량은 쌓이도록 따로 보낸다. 사용량 추출이 실패해도 원문 전송은 계속한다.
-        try:
-            events = extract_usage(text.splitlines(), sid, data.get("cwd"))
-            for i in range(0, len(events), USAGE_BATCH):
-                send_or_queue({"events": events[i:i + USAGE_BATCH]})
-        except Exception:
-            pass
-        send_or_queue({"kind": "transcript", "session_id": sid, "purpose": "build", "text": redact(text)})
+        sync_session(json.load(sys.stdin), final=True)
     except Exception:
         pass
-
-
-STATE_DIR = pathlib.Path(os.environ.get("AX_STATE_DIR", str(pathlib.Path.home() / ".ax" / "usage-state")))
 
 
 def usage_sync():
-    """응답이 끝날 때마다(Stop 훅) 지난번 이후 새로 쌓인 세션 기록만 읽어 사용량(kind=usage)을 보낸다.
-    데스크톱 앱처럼 세션이 끝나는 훅(SessionEnd)이 안 도는 경우에도 사용량이 쌓이게 한다.
-    원문(transcript)은 보내지 않는다(원문은 SessionEnd 에서만). 읽은 위치(바이트)는 세션별로 ~/.ax/usage-state 에 저장한다.
-    서버가 (provider, 요청 ID) 중복을 걸러 내므로 SessionEnd 의 전체 재전송과 겹쳐도 안전하다."""
+    """응답이 끝날 때마다(Stop 훅) 새로 쌓인 사용량과 원문을 보낸다. SessionEnd 가 안 도는 데스크톱 앱에서도 빠지지 않는다."""
     try:
-        data = json.load(sys.stdin)
-        path = data.get("transcript_path")
-        sid = data.get("session_id")
-        if not (path and sid and os.path.exists(path)) or not re.match(r"^[A-Za-z0-9_-]{1,80}$", str(sid)):
-            return
-        state = STATE_DIR / (sid + ".json")
-        try:
-            offset = int(json.loads(state.read_text()).get("offset", 0))
-        except Exception:
-            offset = 0
-        size = os.path.getsize(path)
-        if offset > size:
-            offset = 0
-        with open(path, "rb") as f:
-            f.seek(offset)
-            chunk = f.read()
-        end = chunk.rfind(b"\n")
-        if end < 0:
-            return  # 아직 끝나지 않은 줄뿐이다
-        chunk = chunk[:end + 1]
-        events = extract_usage(chunk.decode("utf-8", errors="replace").splitlines(), sid, data.get("cwd"))
-        for i in range(0, len(events), USAGE_BATCH):
-            send_or_queue({"events": events[i:i + USAGE_BATCH]})
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        state.write_text(json.dumps({"offset": offset + len(chunk)}))
+        sync_session(json.load(sys.stdin), final=False)
     except Exception:
         pass
+
+
+def _split_queued(payload):
+    """예전 버전이 큐에 쌓아 둔 너무 큰 원문을 줄 경계에서 나눠 보낸다. 모두 보내졌을 때만 True."""
+    text = payload.get("text", "")
+    lines, parts, cur, size = text.split("\n"), [], [], 0
+    st = {"images": 0, "truncated": 0}
+    for l in lines:
+        l = sanitize_line(l, st)
+        n = len(l.encode("utf-8")) + 1
+        if cur and size + n > CHUNK_BYTES:
+            parts.append("\n".join(cur)); cur, size = [], 0
+        cur.append(l); size += n
+    if cur:
+        parts.append("\n".join(cur))
+    for i, t in enumerate(parts):
+        meta = dict(payload.get("meta") or {})
+        meta.update({"format": FORMAT, "part": i, "parts": len(parts), "requeued": True})
+        if post({**payload, "text": redact(t), "meta": meta}) is None:
+            return False
+    return True
 
 
 def flush():
@@ -266,7 +407,12 @@ def flush():
         return
     for f in sorted(QUEUE.glob("*.json")):
         try:
-            if post(json.loads(f.read_text())) is not None:
+            payload = json.loads(f.read_text())
+            if payload.get("kind") == "transcript" and len(payload.get("text", "").encode("utf-8")) > CHUNK_BYTES:
+                ok = _split_queued(payload)
+            else:
+                ok = post(payload) is not None
+            if ok:
                 f.unlink()
         except Exception:
             pass

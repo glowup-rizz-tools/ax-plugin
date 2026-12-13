@@ -3,6 +3,7 @@ import importlib.util, json, os, pathlib, sys, tempfile, unittest
 
 os.environ["AX_INGEST_URL"] = "http://127.0.0.1:9"   # 연결하지 않는다(주소·토큰만 채워 로그인 조회를 건너뜀)
 os.environ["AX_INGEST_TOKEN"] = "unit-test"
+os.environ["AX_STATE_DIR"] = tempfile.mkdtemp()   # 시험이 진짜 ~/.ax 를 건드리지 않게 한다
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("ax_ingest", str(HERE.parent / "scripts" / "ax-ingest.py"))
 ing = importlib.util.module_from_spec(spec)
@@ -28,6 +29,11 @@ def U(i, o, cr=0, cc=0):
 
 
 class T(unittest.TestCase):
+    def setUp(self):
+        ing._down = False
+        ing.STATE_DIR = pathlib.Path(tempfile.mkdtemp())
+        ing.CHUNK_BYTES = 900_000
+
     def test_normal(self):
         ev = ing.extract_usage([asst("r1", usage=U(10, 20, 30, 40))])
         self.assertEqual(len(ev), 1)
@@ -112,9 +118,11 @@ class T(unittest.TestCase):
             f = pathlib.Path(q) / "t.jsonl"; f.write_text("\n".join(lines), encoding="utf8")
             sys.stdin = __import__("io").StringIO(json.dumps({"session_id": SID, "transcript_path": str(f)}))
             ing.session_end()
-            self.assertEqual([len(p["events"]) for p in sent if "events" in p], [200, 200, 50])
-            self.assertEqual(sum(1 for p in sent if p.get("kind") == "transcript"), 1)
-            self.assertEqual(len(list(pathlib.Path(q).glob("*.json"))), 4)  # 사용량 3 + 원문 1
+            self.assertEqual(len(sent), 1)   # 첫 실패 뒤로는 서버를 부르지 않고 큐에만 쌓는다
+            queued = [json.loads(f.read_text()) for f in pathlib.Path(q).glob("*.json")]
+            self.assertEqual(sorted(len(p["events"]) for p in queued if "events" in p), [50, 200, 200])
+            self.assertEqual(sum(1 for p in queued if p.get("kind") == "transcript"), 1)
+            self.assertEqual(len(queued), 4)  # 사용량 3 + 원문 1
 
     def test_transcript_secrets_redacted(self):
         sent = []
@@ -196,15 +204,129 @@ class T(unittest.TestCase):
             hook = lambda: __import__("io").StringIO(json.dumps({"session_id": SID, "transcript_path": str(f)}))
             f.write_text(asst("a", usage=U(1, 1)) + "\n" + asst("b", usage=U(2, 2)) + "\n", encoding="utf8")
             sys.stdin = hook(); ing.usage_sync()
-            self.assertEqual([e["provider_request_id"] for p in sent for e in p["events"]], ["a", "b"])
+            self.assertEqual([e["provider_request_id"] for p in sent for e in p.get("events", [])], ["a", "b"])
             sent.clear()
             sys.stdin = hook(); ing.usage_sync()   # 새 줄 없음 -> 보내지 않음
             self.assertEqual(sent, [])
             with open(f, "a", encoding="utf8") as h:
                 h.write(asst("c", usage=U(3, 3)) + "\n" + asst("d", usage=U(4, 4)))  # 마지막 줄은 아직 덜 쓰임
             sys.stdin = hook(); ing.usage_sync()
-            self.assertEqual([e["provider_request_id"] for p in sent for e in p["events"]], ["c"])
-            self.assertFalse(any(p.get("kind") == "transcript" for p in sent))
+            self.assertEqual([e["provider_request_id"] for p in sent for e in p.get("events", [])], ["c"])
+            # 원문도 새 줄만, 끝나지 않은 줄은 빼고 조각으로 간다
+            texts = [p["text"] for p in sent if p.get("kind") == "transcript"]
+            self.assertEqual(len(texts), 1)
+            self.assertIn('"requestId": "c"', texts[0])
+            self.assertNotIn('"requestId": "d"', texts[0])
+
+    def _hook(self, f, **kw):
+        return __import__("io").StringIO(json.dumps({"session_id": SID, "transcript_path": str(f), "cwd": "/work/proj-x", **kw}))
+
+    def test_transcript_sent_on_stop_and_session_end_sends_only_rest(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        with tempfile.TemporaryDirectory() as q:
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text(asst("a", usage=U(1, 1)) + "\n", encoding="utf8")
+            sys.stdin = self._hook(f); ing.usage_sync()              # Stop: 원문이 이미 간다(SessionEnd 가 안 돌아도 빠지지 않음)
+            tr = [p for p in sent if p.get("kind") == "transcript"]
+            self.assertEqual(len(tr), 1)
+            m = tr[0]["meta"]
+            self.assertEqual((m["from_offset"], m["to_offset"], m["format"], m["project"]), (0, f.stat().st_size, "claude-code-jsonl-v1", "proj-x"))
+            self.assertIn("plugin_version", m); self.assertIn("os", m); self.assertIn("client", m)
+            sent.clear()
+            with open(f, "a", encoding="utf8") as h:
+                h.write(asst("b", usage=U(2, 2)))                    # 줄바꿈 없는 마지막 줄
+            sys.stdin = self._hook(f); ing.usage_sync()
+            self.assertEqual([p for p in sent if p.get("kind") == "transcript"], [])   # 덜 쓰인 줄은 기다린다
+            sys.stdin = self._hook(f); ing.session_end()             # 종료: 남은 것만 보낸다(앞부분을 다시 보내지 않음)
+            tr = [p for p in sent if p.get("kind") == "transcript"]
+            self.assertEqual(len(tr), 1)
+            self.assertNotIn('"requestId": "a"', tr[0]["text"])
+            self.assertIn('"requestId": "b"', tr[0]["text"])
+            self.assertTrue(tr[0]["meta"]["final"])
+            self.assertEqual([e["provider_request_id"] for p in sent for e in p.get("events", [])], ["b"])
+
+    def test_large_transcript_split_into_chunks_with_contiguous_offsets(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        ing.CHUNK_BYTES = 2000
+        with tempfile.TemporaryDirectory() as q:
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text("\n".join(asst("r%d" % i, usage=U(1, 1)) for i in range(30)) + "\n", encoding="utf8")
+            sys.stdin = self._hook(f); ing.usage_sync()
+            tr = [p for p in sent if p.get("kind") == "transcript"]
+            self.assertGreater(len(tr), 3)
+            self.assertEqual(tr[0]["meta"]["from_offset"], 0)
+            for a, b in zip(tr, tr[1:]):
+                self.assertEqual(a["meta"]["to_offset"], b["meta"]["from_offset"])   # 빈틈·겹침 없음
+            self.assertEqual(tr[-1]["meta"]["to_offset"], f.stat().st_size)
+            self.assertEqual("\n".join(p["text"] for p in tr).count('"requestId"'), 30)   # 모든 줄이 한 번씩
+
+    def test_images_and_huge_strings_are_reduced_but_json_kept(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        img = "QUJD" * 5000
+        line1 = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}}]}]}})
+        line2 = json.dumps({"type": "user", "message": {"content": "X" * (ing.MAX_STR + 500)}})
+        line4 = json.dumps({"type": "user", "toolUseResult": {"type": "image", "file": {"base64": img}}})   # 다른 모양의 이미지 결과
+        with tempfile.TemporaryDirectory() as q:
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text(line1 + "\n" + line2 + "\n" + line4 + "\n" + asst("k", usage=U(1, 1)) + "\n", encoding="utf8")
+            sys.stdin = self._hook(f); ing.usage_sync()
+        tr = [p for p in sent if p.get("kind") == "transcript"][0]
+        self.assertNotIn(img, tr["text"])
+        self.assertLess(len(tr["text"]), ing.MAX_STR + 5000)
+        rows = [json.loads(l) for l in tr["text"].split("\n") if l]      # 모든 줄이 여전히 JSON
+        self.assertEqual(len(rows), 4)
+        self.assertIn("image omitted", tr["text"])
+        self.assertIn("base64 omitted", tr["text"])
+        self.assertEqual(tr["meta"]["images_omitted"], 2)
+        self.assertEqual(tr["meta"]["truncated_chars"], 500)
+        self.assertIn(SECRET, tr["text"])                                  # 보통 줄은 원문 그대로
+
+    def test_state_advances_per_chunk_and_resumes(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        ing.CHUNK_BYTES = 2000
+        ing.SYNC_BUDGET = -1   # 시간이 이미 지난 상태: 한 조각만 보내고 멈춘다
+        with tempfile.TemporaryDirectory() as q:
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text("\n".join(asst("r%d" % i, usage=U(1, 1)) for i in range(30)) + "\n", encoding="utf8")
+            sys.stdin = self._hook(f); ing.usage_sync()
+            self.assertEqual(len([p for p in sent if p.get("kind") == "transcript"]), 1)
+            ing.SYNC_BUDGET = 20
+            sys.stdin = self._hook(f); ing.usage_sync()                    # 다음에 이어서 끝까지
+            tr = [p for p in sent if p.get("kind") == "transcript"]
+            self.assertEqual("\n".join(p["text"] for p in tr).count('"requestId"'), 30)
+            self.assertEqual(tr[-1]["meta"]["to_offset"], f.stat().st_size)
+
+    def test_server_down_queues_without_retry_storm(self):
+        calls = []
+        ing.post = lambda p: (calls.append(1) or None)
+        ing.CHUNK_BYTES = 2000
+        with tempfile.TemporaryDirectory() as q:
+            ing.QUEUE = pathlib.Path(q) / "queue"
+            f = pathlib.Path(q) / "t.jsonl"
+            f.write_text("\n".join(asst("r%d" % i, usage=U(1, 1)) for i in range(30)) + "\n", encoding="utf8")
+            sys.stdin = self._hook(f); ing.usage_sync()
+            self.assertEqual(len(calls), 1)                                 # 첫 실패 뒤로는 서버를 부르지 않고 큐에만 쌓는다
+            self.assertGreater(len(list(ing.QUEUE.glob("*.json"))), 3)
+
+    def test_flush_splits_oversized_queued_transcript(self):
+        sent = []
+        ing.post = lambda p: (sent.append(p) or {"ok": True})
+        ing.CHUNK_BYTES = 2000
+        with tempfile.TemporaryDirectory() as q:
+            ing.QUEUE = pathlib.Path(q)
+            big = "\n".join(asst("r%d" % i, usage=U(1, 1)) for i in range(30))
+            ing.enqueue({"kind": "transcript", "session_id": SID, "purpose": "build", "text": big})
+            ing.flush()
+            self.assertGreater(len(sent), 3)
+            self.assertTrue(all(len(p["text"].encode()) <= 2500 for p in sent))
+            self.assertEqual("\n".join(p["text"] for p in sent).count('"requestId"'), 30)
+            self.assertEqual(sent[0]["meta"]["parts"], len(sent))
+            self.assertEqual(list(pathlib.Path(q).glob("*.json")), [])      # 모두 보내졌으니 큐가 비었다
 
 
 if __name__ == "__main__":
