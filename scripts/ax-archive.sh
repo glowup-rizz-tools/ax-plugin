@@ -25,7 +25,7 @@ d = json.loads(sys.argv[1]); me = sys.argv[2].lower()
 ko = {"active": "쓰는 중", "archived": "보관됨", "provisioning": "준비 중", "draft": "만드는 중", "preview": "점검 중", "stopped": "멈춤", "failed": "준비 실패"}
 rows = []
 for t in d.get("tools", []):
-    mine = t.get("role") == "owner" or str(t.get("owner_id", t.get("owner", ""))).lower() == me
+    mine = (t.get("my_role") or t.get("role")) == "owner" or (not (t.get("my_role") or t.get("role")) and str(t.get("owner_id", "")).lower() == me)
     if mine:
         rows.append(t)
 if not rows:
@@ -52,7 +52,9 @@ archive)
   set_status "$id" archived
   case "$st" in
     200) echo "보관했습니다: $id"; echo "링크 접속이 막혔고 개수에서 빠졌습니다. 데이터는 그대로 남아 있습니다. 다시 쓰려면 보관을 풀 수 있습니다." ;;
-    403|404) die "내 도구가 아니거나 없는 도구입니다: $id (보관은 도구를 만든 사람만 할 수 있습니다. 목록은 ax-archive list)" ;;
+    403) die "이 작업은 도구를 만든 사람만 할 수 있습니다: $id (수정 권한이 있어도 보관은 만든 사람만 합니다)" ;;
+    404) die "내 도구가 아니거나 없는 도구입니다: $id (목록은 ax-archive list)" ;;
+    502) die "보관 처리에 실패해 상태를 바꾸지 않았습니다. 잠시 뒤 다시 시도하세요" ;;
     409) if [ "$(jget "$RESP" from)" = "archived" ]; then echo "이미 보관된 도구입니다: $id"; exit 0; fi
          die "지금 상태($(jget "$RESP" from))에서는 보관할 수 없습니다. 잠시 뒤 다시 시도하세요." ;;
     *) die "$(explain_error "$st" "$RESP")" ;;
@@ -63,8 +65,12 @@ unarchive)
   id="${1:-}"; [ -n "$id" ] || die "사용법: ax-archive.sh unarchive <tool_id>"; valid_tool_id "$id"
   set_status "$id" active
   case "$st" in
-    200) echo "보관을 풀었습니다: $id"; echo "다시 개수에 들어갑니다. 링크는 반영되는 데 몇 분 걸릴 수 있습니다." ;;
-    403|404) die "내 도구가 아니거나 없는 도구입니다: $id (보관 해제는 도구를 만든 사람만 할 수 있습니다. 목록은 ax-archive list)" ;;
+    200) echo "보관을 풀었습니다: $id"
+         if [ "$(jget "$RESP" status)" = "draft" ]; then echo "한 번도 배포한 적이 없는 도구라 '만드는 중' 상태로 돌아갔습니다. 배포(ax-deploy)하면 링크가 생깁니다."
+         else echo "다시 개수에 들어갑니다. 링크는 반영되는 데 몇 분 걸릴 수 있습니다."; fi ;;
+    403) die "이 작업은 도구를 만든 사람만 할 수 있습니다: $id (수정 권한이 있어도 보관 해제는 만든 사람만 합니다)" ;;
+    404) die "내 도구가 아니거나 없는 도구입니다: $id (목록은 ax-archive list)" ;;
+    502) die "보관을 풀지 못해 상태를 바꾸지 않았습니다. 잠시 뒤 다시 시도하세요" ;;
     429) die "$(limit_message "$RESP")" ;;
     409) if [ "$(jget "$RESP" from)" = "active" ]; then echo "이미 쓰는 중인 도구입니다: $id"; exit 0; fi
          die "이 도구는 보관을 풀 수 없는 상태입니다($(jget "$RESP" from)). 보관 상태인 도구만 풀 수 있습니다." ;;

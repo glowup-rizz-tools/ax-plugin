@@ -35,32 +35,33 @@ class H(BaseHTTPRequestHandler):
         mine = lambda: sum(1 for t in DB.values() if t["owner"] == email and t["status"] != "archived")
         limits = lambda: {"per_user": LIMIT, "per_dept": 50, "mine": mine(), "dept": 0}
         if p == ["tools"] and m == "GET":
-            rows = [{"tool_id": k, "owner_id": t["owner"], "status": t["status"], "role": role(t, email)} for k, t in DB.items() if role(t, email)]
+            rows = [{"tool_id": k, "owner_id": t["owner"], "status": t["status"], "my_role": role(t, email)} for k, t in DB.items() if role(t, email) in ("owner", "editor")]
             return self.send(200, {"tools": rows, "limits": limits()})
         if p == ["tools"] and m == "POST":
-            if mine() >= LIMIT: return self.send(429, {"error": "limit_exceeded", "mine": mine(), "limits": limits()})
+            if mine() >= LIMIT: return self.send(429, {"error": "limit_exceeded", "which": "user", "mine": mine(), "dept": 0, "per_user": LIMIT, "per_dept": 50, "hint": "서버 안내"})
             DB[body["tool_id"]] = {"owner": email, "status": "provisioning", "users": [], "editors": [], "files": []}
             return self.send(201, {})
         if len(p) >= 2 and p[0] == "tools":
             t = DB.get(p[1]); r = role(t, email) if t else None
+            if r == "user": r = None          # 사용 권한만 있는 사람에게는 도구가 보이지 않는다(404)
             if not r: return self.send(404, {"error": "not_found"})
             rest = p[2:]
             if rest == ["status"] and m == "POST":
-                if r != "owner": return self.send(404, {"error": "not_found"})
+                if r != "owner": return self.send(403, {"error": "owner_only"})
                 new = body["status"]
                 if new == "archived" and t["status"] != "archived": t["status"] = "archived"; return self.send(200, {"status": "archived"})
                 if new == "active" and t["status"] == "archived":
-                    if mine() >= LIMIT: return self.send(429, {"error": "limit_exceeded", "mine": mine(), "limits": limits()})
+                    if mine() >= LIMIT: return self.send(429, {"error": "limit_exceeded", "which": "user", "action": "unarchive", "mine": mine(), "per_user": LIMIT, "hint": "서버 안내"})
                     t["status"] = "active"; return self.send(200, {"status": "active"})
                 return self.send(409, {"error": "invalid_transition", "from": t["status"], "to": new})
             if rest == ["share"]:
                 if r != "owner": return self.send(403, {"error": "forbidden"})
                 if m == "PUT":
-                    if t["status"] == "archived": return self.send(409, {"error": "tool_archived"})
+                    if t["status"] == "archived": return self.send(409, {"error": "archived"})
                     t["editors"] = body.get("editors", t["editors"]); t["users"] = body["emails"]
                 return self.send(200, {"emails": t["users"], "editors": t["editors"]})
             if rest in (["source"], ["deploy"]) or rest[:1] == ["deploys"] or rest == ["link"]:
-                if t["status"] == "archived": return self.send(409, {"error": "tool_archived"})
+                if t["status"] == "archived": return self.send(409, {"error": "archived"})
                 if r not in ("owner", "editor"): return self.send(403, {"error": "forbidden"})
                 if rest == ["source"] and m == "GET": return self.send(200, {"commit": "c1", "files": t["files"]})
                 if rest == ["source"] and m == "PUT": t["files"] = body["files"]; return self.send(200, {"commit": "c2"})
@@ -133,7 +134,7 @@ class T(unittest.TestCase):
     def test_05_editor_cannot_archive_and_no_delete_command(self):
         DB["ax-verify-a"]["editors"] = ["editor@x.com"]
         rc, out = self.run_sh("editor", "ax-archive.sh", "archive", "ax-verify-a", "--yes")
-        self.assertNotEqual(rc, 0); self.assertEqual(DB["ax-verify-a"]["status"], "active")
+        self.assertNotEqual(rc, 0); self.assertIn("만든 사람만", out); self.assertEqual(DB["ax-verify-a"]["status"], "active")
         rc, out = self.run_sh("owner", "ax-archive.sh", "delete", "ax-verify-a"); self.assertNotEqual(rc, 0)
         self.assertFalse([c for c in CALLS if c[0] == "DELETE" or "/data" in c[1]])
         txt = (ROOT / "skills/ax-archive/SKILL.md").read_text(encoding="utf-8")

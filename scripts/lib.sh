@@ -53,10 +53,12 @@ explain_error() {
 
 # 도구 개수 한도 안내(공통): limit_message <서버 본문>. 몇 개까지인지는 서버가 알려 준 값을 쓰고, 없으면 숫자 없이 안내한다.
 limit_message() {
-  local per mine; per=$(jget "$1" limits.per_user); mine=$(jget "$1" mine)
-  [ -n "$per" ] || per=$(jget "$1" limits.max)
+  local per mine which hint; per=$(jget "$1" per_user); [ -n "$per" ] || per=$(jget "$1" limits.per_user)
+  mine=$(jget "$1" mine); which=$(jget "$1" which); hint=$(jget "$1" hint)
+  if [ "$which" = "dept" ] && [ -n "$hint" ]; then echo "$hint"; return; fi   # 부서 한도는 서버 안내를 그대로
   if [ -n "$per" ]; then
     echo "도구는 한 사람이 ${per}개까지 만들 수 있고, 지금 ${mine:-$per}개를 쓰고 있어 더 만들 수 없습니다. 쓰지 않는 도구를 보관하면 개수에서 빠집니다(ax-archive 로 \"내 도구 목록 보여 줘\" → \"○○ 보관해 줘\"). 보관해도 데이터는 남습니다."
+  elif [ -n "$hint" ]; then echo "$hint"
   else
     echo "만들 수 있는 도구 개수 한도에 닿았습니다. 쓰지 않는 도구를 보관하면 개수에서 빠집니다(ax-archive 로 \"내 도구 목록 보여 줘\" → \"○○ 보관해 줘\"). 보관해도 데이터는 남습니다."
   fi
