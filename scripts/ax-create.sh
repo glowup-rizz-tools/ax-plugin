@@ -49,7 +49,7 @@ case "$st" in
     api GET "/tools/$id" >/dev/null
     [ "$(api_status)" = "200" ] || die "이미 다른 사람이 쓰는 이름입니다. 다른 이름을 고르세요: $id"
     echo "  이미 등록된 내 도구입니다. 이어서 진행합니다." ;;
-  429) die "만들 수 있는 도구 개수 한도를 넘었습니다: $resp" ;;
+  429) die "$(limit_message "$resp")" ;;
   *) die "$(explain_error "$st" "$resp")" ;;
 esac
 

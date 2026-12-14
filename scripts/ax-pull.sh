@@ -67,8 +67,10 @@ fi
 resp=$(api GET "/tools/$id/source" ""); st=$(api_status)
 case "$st" in
   200) ;;
-  404) die "내 도구가 아니거나 서버에 없습니다: $id" ;;
-  409) die "아직 저장소가 준비되지 않은 도구입니다. 먼저 ax-create $id 를 실행하세요" ;;
+  403) die "이 도구의 소스를 받을 권한이 없습니다. 만든 사람에게 수정 권한을 요청하세요(사용 권한만으로는 받을 수 없습니다): $id" ;;
+  404) die "내 도구가 아니거나 서버에 없습니다: $id (동료의 도구라면 만든 사람에게 수정 권한을 요청하세요)" ;;
+  409) if is_archived_resp "$st" "$resp"; then die "$(archived_message)"; fi
+       die "아직 저장소가 준비되지 않은 도구입니다. 먼저 ax-create $id 를 실행하세요" ;;
   413) die "소스가 너무 커서 받을 수 없습니다. 플랫폼 담당자에게 문의하세요" ;;
   *) die "$(explain_error "$st" "$resp")" ;;
 esac

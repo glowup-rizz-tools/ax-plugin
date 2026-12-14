@@ -58,17 +58,21 @@ case "$st" in
        echo "  올림 완료(커밋 $(jget "$resp" commit | cut -c1-8))"
        jget "$resp" commit > "$dir/.ax-sync"   # 다음에 올릴 때 "내가 마지막으로 본 버전"으로 쓴다
        [ -z "$ign" ] || echo "  참고: 회사가 관리하는 파일은 반영되지 않았습니다: $ign" ;;
-  409) if [ "$(jget "$resp" error)" = "source_changed" ]; then
+  409) if is_archived_resp "$st" "$resp"; then die "$(archived_message)"; fi
+       if [ "$(jget "$resp" error)" = "source_changed" ]; then
          die "다른 곳(다른 컴퓨터·세션)에서 올린 변경이 있어서, 내 코드로 덮어쓰지 않았습니다. 서버에 있는 도구는 그대로 안전합니다. Claude에게 \"최신 소스 받아서 합쳐 줘\"라고 말하세요."
        fi
        die "$(explain_error "$st" "$resp")" ;;
   413) die "올릴 파일이 너무 큽니다(3.5MB 초과)." ;;
-  404) die "서버에 등록된 도구가 아닙니다. 먼저 ax-create $id 를 실행하세요" ;;
+  403) die "이 도구를 고치거나 배포할 권한이 없습니다. 만든 사람에게 수정 권한을 요청하세요(사용 권한만으로는 올릴 수 없습니다)." ;;
+  404) die "서버에 등록된 도구가 아니거나 내게 공유되지 않은 도구입니다. 내 도구면 먼저 ax-create $id 를 실행하고, 동료의 도구면 만든 사람에게 수정 권한을 요청하세요" ;;
   *) die "$(explain_error "$st" "$resp")" ;;
 esac
 
 echo "[3/4] 배포 요청"
 resp=$(api POST "/tools/$id/deploy" ""); st=$(api_status)
+if [ "$st" = "403" ]; then die "이 도구를 배포할 권한이 없습니다. 만든 사람에게 수정 권한을 요청하세요."; fi
+if is_archived_resp "$st" "$resp"; then die "$(archived_message)"; fi
 [ "$st" = "202" ] || [ "$st" = "200" ] || die "배포 요청 실패: $(explain_error "$st" "$resp")"
 did=$(jget "$resp" deploy_id); [ -n "$did" ] || die "배포 번호를 받지 못했습니다: $resp"
 
