@@ -12,6 +12,7 @@ spec = importlib.util.spec_from_file_location("ax_ingest", str(HERE.parent / "sc
 ing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ing)
 
+REAL_POST = ing.post   # 다른 시험이 ing.post 를 가짜로 바꾸므로 진짜를 따로 쥐어 둔다
 SECRET = "비밀대화문장-ZEBRA-9981"
 SID = "sess-1"
 
@@ -351,6 +352,45 @@ class T(unittest.TestCase):
             finally:
                 ing.USAGE_BATCH, ing.SYNC_BUDGET = 200, 20
             self.assertEqual(ing._read_state(SID).get("offset"), f.stat().st_size)
+
+    def test_auth_error_fails_fast_without_retry(self):
+        import urllib.error
+        calls = []
+        def fake(req, timeout=None):
+            calls.append(1)
+            raise urllib.error.HTTPError("http://x", 401, "unauth", {}, None)
+        orig = ing.urllib.request.urlopen
+        ing.urllib.request.urlopen = fake
+        try:
+            t = time.time()
+            self.assertIsNone(REAL_POST({"events": []}))
+            self.assertEqual((len(calls), ing.last_status), (1, "fail"))   # 401 은 다시 보내도 같다: 1번만 시도하고 기다리지 않는다
+            self.assertLess(time.time() - t, 0.9)
+        finally:
+            ing.urllib.request.urlopen = orig
+
+    def test_bounded_returns_default_when_too_slow(self):
+        t = time.time()
+        self.assertEqual(ing._bounded(lambda: time.sleep(5) or "late", 0.2, "dflt"), "dflt")
+        self.assertLess(time.time() - t, 1.5)
+        self.assertEqual(ing._bounded(lambda: "ok", 2), "ok")
+        self.assertEqual(ing._bounded(lambda: 1 / 0, 2, "d"), "d")
+
+    def test_flush_quarantines_corrupt_queue_file(self):
+        ing.post = lambda p: {"ok": True}
+        with tempfile.TemporaryDirectory() as q:
+            ing.QUEUE = pathlib.Path(q)
+            (ing.QUEUE / "ax-verify-bad.json").write_text("{not json")
+            (ing.QUEUE / "ax-verify-good.json").write_text(json.dumps({"events": []}))
+            ing._flush_queue()
+            self.assertEqual(list(ing.QUEUE.glob("*.json")), [])
+            self.assertEqual([f.name for f in (ing.QUEUE / "quarantine").glob("*.json")], ["ax-verify-bad.json"])
+
+    def test_inventory_deadline_not_left_behind(self):
+        spec2 = importlib.util.spec_from_file_location("inv_t", str(HERE.parent / "scripts" / "ax-skill-inventory.py"))
+        inv = importlib.util.module_from_spec(spec2); spec2.loader.exec_module(inv)
+        inv.sync("http://127.0.0.1:9", "x", [], time.time() + 5)
+        self.assertIsNone(inv._deadline)
 
     def test_flush_splits_oversized_queued_transcript(self):
         sent = []

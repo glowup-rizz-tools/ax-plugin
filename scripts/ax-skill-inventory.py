@@ -152,6 +152,13 @@ def sync(url, token, roots, deadline=None):
     """roots 의 스킬을 서버와 맞춘다. (처리한 스킬 수, 끝까지 마쳤는지)를 돌려준다. 처음 처리하면 안내 표시 파일을 만든다."""
     global _deadline
     _deadline = deadline
+    try:
+        return _sync(url, token, roots, deadline)
+    finally:
+        _deadline = None   # 이 호출의 마감이 다른 요청에 남지 않게 한다
+
+
+def _sync(url, token, roots, deadline):
     pack = _pack()
     cache_path = home() / "skill-inventory.json"
     cache = _load(cache_path)

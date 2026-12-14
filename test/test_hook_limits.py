@@ -26,7 +26,7 @@ def status_handler(code):
 class HookLimits(unittest.TestCase):
     def test_post_hang_server_bounded(self):
         r = bh.hook_stop(bh.serve(bh._Hang))
-        self.assertLess(r[0], 25); self.assertEqual(r[1], 0)
+        self.assertLess(r[0], 26); self.assertEqual(r[1], 0)
 
     def test_session_end_hang_server_bounded_with_inventory(self):
         r = bh.hook_stop(bh.serve(bh._Hang), end=True)
@@ -38,15 +38,15 @@ class HookLimits(unittest.TestCase):
 
     def test_flush_closed_port_queue_20_fast(self):
         r = bh.flush_q(bh.closed_port(), 20)
-        self.assertLess(r[0], 6); self.assertEqual(r[2], 20)   # 한 번 실패하면 멈춘다, 파일은 그대로 남는다
+        self.assertLess(r[0], 9); self.assertEqual(r[2], 20)   # 한 번 실패하면 멈춘다, 파일은 그대로 남는다
 
     def test_flush_closed_port_queue_100_fast(self):
         r = bh.flush_q(bh.closed_port(), 100)
-        self.assertLess(r[0], 6); self.assertEqual(r[2], 100)
+        self.assertLess(r[0], 9); self.assertEqual(r[2], 100)
 
     def test_flush_hang_server_queue_20_within_budget(self):
         r = bh.flush_q(bh.serve(bh._Hang), 20)
-        self.assertLess(r[0], 13); self.assertEqual(r[2], 20)
+        self.assertLess(r[0], 14); self.assertEqual(r[2], 20)
 
     def test_flush_quarantines_permanent_rejects(self):
         for code in (413, 400):

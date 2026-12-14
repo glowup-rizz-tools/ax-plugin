@@ -21,15 +21,34 @@ def _config_url():
         return ""
 
 
+LOGIN_BUDGET = 8   # 로그인 토큰 확인·갱신에 쓰는 시간 상한(초). 갱신이 느려도 훅 제한(30초)을 넘기지 않게 한다
+
+
+def _bounded(fn, seconds, default=""):
+    """fn() 을 별도 스레드에서 돌려 seconds 안에 안 끝나면 default 를 돌려준다(스레드는 버린다)."""
+    box = {}
+
+    def run():
+        try:
+            box["v"] = fn()
+        except Exception:
+            pass
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(seconds)
+    return box.get("v", default)
+
+
 def _login_token():
-    try:
-        import importlib.util
+    """저장된 로그인 토큰을 돌려준다(만료 임박이면 갱신). 갱신이 LOGIN_BUDGET 안에 안 끝나면 빈 값을 돌려주고
+    이번 훅은 아무것도 보내지 않는다(다음 훅에서 다시 시도. 읽은 위치는 그대로라 데이터는 빠지지 않는다)."""
+    def load():
         spec = importlib.util.spec_from_file_location("ax_login", str(HERE / "ax-login.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod.valid_token() or ""
-    except Exception:
-        return ""
+    return _bounded(load, LOGIN_BUDGET)
 
 
 URL = (os.environ.get("AX_INGEST_URL") or os.environ.get("AX_API_URL") or _config_url()).rstrip("/")
@@ -143,6 +162,8 @@ def post(payload, deadline=None):
             return box["r"]
         if box.get("code") in PERMANENT:
             last_status = "reject"
+            return None
+        if box.get("code") in (401, 403):   # 인증 오류는 다시 보내도 같다: 기다리지 않고 바로 실패 처리한다
             return None
         if attempt == 2 or end - time.time() <= delay:
             return None
@@ -661,7 +682,11 @@ def _flush_files(deadline):
         if _down or (deadline and time.time() > deadline):
             break
         try:
-            payload = json.loads(f.read_text())
+            try:
+                payload = json.loads(f.read_text())
+            except ValueError:   # JSON 이 아닌(깨진) 파일은 매번 다시 읽지 않게 격리한다
+                _quarantine(f)
+                continue
             if payload.get("kind") == "transcript" and len(payload.get("text", "").encode("utf-8")) > CHUNK_BYTES:
                 r = _split_queued(payload)
             else:
