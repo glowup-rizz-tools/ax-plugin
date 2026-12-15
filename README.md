@@ -12,6 +12,7 @@
 | 로그인 | 회사 슬랙 계정으로 한 번 로그인 | [로그인과 설정](docs/02-login-and-setup.md) |
 | 도구 만들고 배포 | `ax-create`, `ax-deploy` | [도구 만들기와 배포](docs/03-create-and-deploy.md) |
 | 내 사용량·수집 상태 | `ax-operate` | [사용량과 원문 수집 안내](docs/04-usage-and-records.md) |
+| 도구 보관·공유·수정 권한 | `ax-archive`(목록, 보관, 보관 해제), `ax-share`(사용 권한·수정 권한) | [도구 만들기와 배포](docs/03-create-and-deploy.md), [한도와 운영 안내](docs/06-limits-and-operations.md) |
 | 내 스킬 보관·공유 | `ax-skill`(올리기, 사용·수정 권한 나누기, 받기) | [스킬 보관과 공유](docs/08-skills.md) |
 | **처음 시작(이 글을 Claude Code에 붙여 넣기)** | 설치·로그인·원하는 일까지 Claude가 이어서 진행 | [시작하기](docs/00-start.md) |
 | Aside 처음 연결 | `ax-aside`(점검, 등록, 안전 수칙. 컴퓨터 사용은 보류) | [Aside 연결](docs/09-aside.md) |
@@ -25,7 +26,7 @@
 | 시험 참여(실무자용) | 설치 한 줄 → 로그인 → 도구 만들기·배포 | [시험 참여 안내](docs/07-test-guide.md) |
 
 ## 스킬
-`ax-start`(시작·로그인 확인) · `ax-login`(회사 로그인) · `ax-design`(기능 정의·설계 질문) · `ax-create`(새 도구 만들기) · `ax-repo`(저장소 규칙·표준 점검) · `ax-deploy`(배포 요청 → 링크) · `ax-share`(동료와 도구 공유) · `ax-skill`(내 스킬 보관·공유) · `ax-aside`(Aside MCP 처음 연결) · `ax-operate`(사용량 조회·수집 설정) · `ax-handover`(인계·보관)
+`ax-start`(시작·로그인 확인) · `ax-login`(회사 로그인) · `ax-design`(기능 정의·설계 질문) · `ax-create`(새 도구 만들기) · `ax-repo`(저장소 규칙·표준 점검) · `ax-deploy`(배포 요청 → 링크) · `ax-share`(동료와 도구 공유·수정 권한) · `ax-archive`(도구 보관·해제) · `ax-skill`(내 스킬 보관·공유) · `ax-aside`(Aside MCP 처음 연결) · `ax-operate`(사용량 조회·수집 설정) · `ax-handover`(인계·보관)
 후속 예정: ax-data, ax-test, ax-connect.
 
 ## 개발팀 표준(모든 도구 공통, CI가 자동 점검)
