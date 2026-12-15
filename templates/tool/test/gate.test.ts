@@ -120,3 +120,49 @@ test('설정이 비어 있으면 닫힌 채로 403이고(healthz만 예외), 준
     assert.equal((await fetch(`${starting.base}/`, { headers: { 'x-amzn-oidc-data': good() } })).status, 503);
   } finally { starting.close(); }
 });
+
+const OPEN = { AX_ALB_ARN: ARN, AX_TOOL_OPEN: 'company' };
+
+test('회사 전체 공개(AX_TOOL_OPEN=company): 허용 목록이 비어 있어도 회사 로그인한 직원은 통과하고 앱에는 검증된 신원만 전달된다', async () => {
+  const t = await setup({ ...OPEN, AX_TOOL_ALLOWED: '' });
+  try {
+    const r = await fetch(`${t.base}/x`, { headers: { 'x-amzn-oidc-data': good('anyone@x.com'), 'x-amzn-oidc-accesstoken': 'SECRET', 'x-ax-user': 'attacker@x.com' } });
+    assert.equal(r.status, 200);
+    assert.equal(t.seen[0]!['x-ax-user'], 'anyone@x.com');
+    assert.equal(t.seen[0]!['x-amzn-oidc-accesstoken'], undefined);
+  } finally { t.close(); }
+});
+
+test('공개여도 로그인 증명은 그대로 확인한다: 헤더 없음·서명 불량·다른 ALB·만료·이메일 없음·ALB 설정 없음은 403', async () => {
+  const t = await setup(OPEN);
+  try {
+    const h = (v?: string): RequestInit => ({ headers: v ? { 'x-amzn-oidc-data': v } : {} });
+    assert.equal((await fetch(`${t.base}/`, h())).status, 403);
+    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 + 60 }, { key: OTHER.privateKey })))).status, 403);
+    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 + 60 }, { signer: 'arn:aws:elasticloadbalancing:ap-northeast-2:999:loadbalancer/app/other/zzz' })))).status, 403);
+    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 - 1 })))).status, 403);
+    assert.equal((await fetch(`${t.base}/`, h(jwt({ exp: NOW / 1000 + 60 })))).status, 403, '이메일 없는 토큰');
+  } finally { t.close(); }
+  const noArn = await setup({ AX_TOOL_OPEN: 'company' });
+  try { assert.equal((await fetch(`${noArn.base}/`, { headers: { 'x-amzn-oidc-data': good('a@x.com') } })).status, 403, 'ALB 설정이 없으면 공개여도 닫힌다'); } finally { noArn.close(); }
+});
+
+test('공개가 아니면 기존대로 허용 목록만 통과하고, 허용 목록도 공개도 없으면 닫힌다', async () => {
+  const listed = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: 'kim@x.com' });
+  try {
+    assert.equal((await fetch(`${listed.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 200);
+    assert.equal((await fetch(`${listed.base}/`, { headers: { 'x-amzn-oidc-data': good('other@x.com') } })).status, 403);
+  } finally { listed.close(); }
+  const closed = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: '', AX_TOOL_OPEN: '' });
+  try { assert.equal((await fetch(`${closed.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 403); } finally { closed.close(); }
+  const wrong = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: '', AX_TOOL_OPEN: 'everyone' });
+  try { assert.equal((await fetch(`${wrong.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 403, 'company 가 아닌 값은 공개로 보지 않는다'); } finally { wrong.close(); }
+});
+
+test('공개 도구도 다른 사이트에서 오는 쓰기 요청은 막는다(교차 사이트 보호 유지)', async () => {
+  const t = await setup(OPEN);
+  try {
+    const r = await fetch(`${t.base}/x`, { method: 'POST', headers: { 'x-amzn-oidc-data': good('a@x.com'), 'sec-fetch-site': 'cross-site' } });
+    assert.equal(r.status, 403);
+  } finally { t.close(); }
+});
