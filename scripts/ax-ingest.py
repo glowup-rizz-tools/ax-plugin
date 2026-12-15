@@ -3,6 +3,7 @@
 - session-end: 훅 입력(JSON)의 transcript_path 파일을 읽어 (1) 토큰 사용량(kind=usage)과 (2) 대화 원문(kind=transcript)을 보낸다.
   사용량에는 대화 문장·도구 입력/출력·파일 경로를 넣지 않는다(토큰 수, 모델, 요청 ID, 시각, 세션 ID, 도구 ID만).
   실패하면 ~/.ax/queue에 쌓는다.
+- backfill: 이미 빠진 세션을 직원이 직접 요청해 올린다(`backfill <세션ID>...` 또는 `backfill --missing`, 아래 backfill 참고).
 - flush(SessionStart): 쌓인 실패분을 다시 보내고, 지난 세션 중 강제 종료·첫 응답 전 종료로 못 보낸 구간이 있으면 마저 보낸다(아래 recover_sessions).
   재전송은 서버가 중복을 걸러 낸다. 세션이 끝날 때(session-end)와 지난 세션을 정리할 때는 내가 만든 스킬도 회사 서버에 자동 보관한다(ax-skill-inventory.py).
 주소: 환경 변수 AX_INGEST_URL > AX_API_URL > .claude-plugin/config.json 의 api_url.
@@ -123,6 +124,7 @@ POST_MAX = 20           # 요청 하나(재시도 포함)에 쓰는 전체 시�
 ATTEMPT_TIMEOUT = 10    # 시도 하나의 상한(초)
 PERMANENT = (400, 413, 422)   # 같은 내용을 다시 보내도 영원히 거절될 응답(재시도·무한 대기 대신 격리한다)
 _hard_deadline = None   # 이 실행 전체의 마감(epoch 초). 훅마다 시작할 때 정한다. post 는 이를 넘기지 않는다
+last_code = None        # 영구 거절일 때 서버(또는 앞단 프록시)가 준 HTTP 상태(413 이면 너무 큰 조각이라 쪼개서 다시 보낸다)
 last_status = None      # 마지막 post 의 결과: "ok" | "reject"(영구 거절) | "fail"(연결 실패·시간 초과·서버 오류·인증 오류)
 
 
@@ -136,16 +138,25 @@ def _attempt(req, timeout, box):
         pass
 
 
+def _body(payload):
+    """요청 본문. 한글을 \\uXXXX 로 풀어 쓰면(기본 json.dumps) 본문이 두 배쯤 커져 앞단 한도에 걸리므로 UTF-8 그대로 쓴다. 짝 없는 서로게이트가 있어 UTF-8 이 안 되는 드문 경우만 예전 방식."""
+    try:
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(payload).encode()
+
+
 def post(payload, deadline=None):
     """서버에 한 번 보낸다. 전체 시간 상한(POST_MAX, 그리고 훅 전체 마감)을 넘기지 않는다.
     시도 하나는 별도 스레드에서 돌려 서버가 응답을 붙잡거나 1바이트씩 흘려도 마감에 끊는다(소켓 timeout 은 읽기 한 번마다라서 흘리면 안 끊긴다).
     영구 거절(400/413/422)은 재시도하지 않는다. 결과 구분은 last_status 에 남긴다. 성공하면 응답 JSON, 아니면 None."""
-    global last_status
+    global last_status, last_code
+    last_code = None
     end = time.time() + POST_MAX
     for d in (deadline, _hard_deadline):
         if d:
             end = min(end, d)
-    req = urllib.request.Request(URL + "/ingest/events", data=json.dumps(payload).encode(), method="POST",
+    req = urllib.request.Request(URL + "/ingest/events", data=_body(payload), method="POST",
                                  headers={"content-type": "application/json", "authorization": "Bearer " + TOKEN})
     last_status = "fail"
     delay = 1
@@ -162,6 +173,7 @@ def post(payload, deadline=None):
             return box["r"]
         if box.get("code") in PERMANENT:
             last_status = "reject"
+            last_code = box["code"]
             return None
         if box.get("code") in (401, 403):   # 인증 오류는 다시 보내도 같다: 기다리지 않고 바로 실패 처리한다
             return None
@@ -259,15 +271,79 @@ def extract_usage(lines, session_id=None, default_cwd=None):
 _down = False  # 한 번 실패하면 같은 실행 안에서는 더 시도하지 않고 바로 큐에 쌓는다(훅 제한 시간 안에 끝내려고)
 
 
-def send_or_queue(payload):
+MIN_PIECE = 32_000        # 413 으로 쪼갤 때 조각의 최소 크기(바이트)
+SPLIT_DEPTH = 4           # 413 이 계속되면 이 횟수까지만 더 쪼갠다(반씩. 그래도 거절되면 큐에 두고 버리지 않는다)
+
+
+def _text_pieces(text, max_bytes):
+    """text 를 줄 경계에서 max_bytes 안팎으로 나눈다. 조각을 순서대로 이어 붙이면 원래 text 와 정확히 같다(줄바꿈을 잃지 않는다).
+    한 줄이 max_bytes 보다 길면 글자 경계에서 자른다(영구 거절로 잃는 것보다 낫다)."""
+    out, cur, size = [], [], 0
+    for l in re.findall(r"[^\n]*\n|[^\n]+", text):
+        while len(l.encode("utf-8")) > max_bytes:   # 아주 긴 한 줄: 한 글자가 최대 4바이트이므로 max_bytes//4 글자씩 자른다
+            n = max(1, max_bytes // 4)
+            if cur:
+                out.append("".join(cur)); cur, size = [], 0
+            out.append(l[:n]); l = l[n:]
+        n = len(l.encode("utf-8"))
+        if cur and size + n > max_bytes:
+            out.append("".join(cur)); cur, size = [], 0
+        cur.append(l); size += n
+    if cur:
+        out.append("".join(cur))
+    return out or [text]
+
+
+def _shrink_chunk_limit(size):
+    """서버(앞단 프록시 포함)가 이 크기를 413 으로 거절했다: 앞으로 만드는 조각을 더 작게 한다(이번 실행과 다음 실행 모두)."""
+    global CHUNK_BYTES
+    new = max(MIN_PIECE * 2, size // 2)
+    if new < CHUNK_BYTES:   # (MIN_PIECE*2 아래로는 줄이지 않는다)
+        CHUNK_BYTES = new
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            (STATE_DIR / ".chunk-limit").write_text(json.dumps({"bytes": new, "plugin_version": _plugin_version()}))
+        except Exception:
+            pass
+
+
+def _load_chunk_limit():
+    """이전 실행이 413 으로 배운 조각 크기를 읽는다. 플러그인 버전이 바뀌면 다시 처음 크기로 시도한다."""
+    global CHUNK_BYTES
+    try:
+        d = json.loads((STATE_DIR / ".chunk-limit").read_text())
+        if d.get("plugin_version") == _plugin_version() and isinstance(d.get("bytes"), int) and d["bytes"] >= MIN_PIECE:
+            CHUNK_BYTES = min(CHUNK_BYTES, d["bytes"])
+    except Exception:
+        pass
+
+
+def send_or_queue(payload, _depth=0):
     """보내고, 실패하면 큐에 쌓는다. 연결 실패·시간 초과·서버 오류면 이 실행에서는 더 시도하지 않는다(_down). 보냈으면 True.
-    서버가 이 내용만 영구 거절(400/413/422)했으면 서버가 살아 있는 것이므로 _down 을 세우지 않는다(다음 조각은 계속 보낸다). 거절된 조각은 큐에 쌓여 다음 flush 가 quarantine 으로 옮긴다."""
+    서버가 이 내용만 영구 거절(400/413/422)했으면 서버가 살아 있는 것이므로 _down 을 세우지 않는다(다음 조각은 계속 보낸다). 거절된 조각은 큐에 쌓여 다음 flush 가 quarantine 으로 옮긴다.
+    413(너무 큼)이면 원문 조각을 줄 경계에서 더 작게 쪼개 곧바로 다시 보낸다(큰 조각 하나 때문에 원문이 통째로 빠지지 않게)."""
     global _down, last_status
     if _down:
         enqueue(payload)
         return False
     last_status = None
     if post(payload) is None:
+        if last_status == "reject" and last_code == 413 and payload.get("kind") == "transcript" and _depth < SPLIT_DEPTH:
+            size = len(payload.get("text", "").encode("utf-8"))
+            if size > MIN_PIECE:
+                _shrink_chunk_limit(size)
+                pieces = _text_pieces(payload["text"], max(MIN_PIECE, size // 2))
+                if len(pieces) > 1:
+                    ok = True
+                    for i, t in enumerate(pieces):
+                        meta = dict(payload.get("meta") or {})
+                        meta.update({"part": i, "parts": len(pieces), "requeued": True})
+                        piece = {**payload, "text": t, "meta": meta}
+                        if not ok:   # 앞 조각이 끝내 거절됐다면 나머지는 시도하지 않고 큐에 둔다(소용없는 요청을 늘리지 않는다)
+                            enqueue(piece)
+                        else:
+                            ok = send_or_queue(piece, _depth + 1)
+                    return ok
         if last_status != "reject":
             _down = True
         enqueue(payload)
@@ -395,22 +471,24 @@ def _read_from(path, offset, final, limit=None):
     return chunk
 
 
-def sync_session(data, final=False, until=None, touch=True):
+def sync_session(data, final=False, until=None, touch=True, from_start=False, transcript=True):
     """지난번 이후 새로 쌓인 세션 기록만 읽어 사용량과 원문 조각을 보낸다. 읽은 위치는 세션별로 저장한다.
     서버가 사용량은 (제공자, 요청 ID), 원문은 (세션, 조각 위치) 로 중복을 걸러 내므로 다시 보내도 합계·내용이 늘지 않는다.
     상태 파일에는 기록 파일 경로·작업 폴더·마지막 갱신 시각도 남긴다(다음 세션 시작 때 못 보낸 구간을 찾아 보내려고).
-    until: 이 시각(epoch 초)을 넘기면 조각 보내기를 멈춘다(지난 세션을 이어 보낼 때 시간 예산). touch=False 면 마지막 갱신 시각을 바꾸지 않는다."""
+    until: 이 시각(epoch 초)을 넘기면 조각 보내기를 멈춘다(지난 세션을 이어 보낼 때 시간 예산). touch=False 면 마지막 갱신 시각을 바꾸지 않는다.
+    from_start: 원문 읽은 위치를 0 으로 되돌려 처음부터 보낸다(서버에 이 세션 원문이 하나도 없다고 확인된 세션을 되살릴 때. 사용량은 서버가 중복을 걸러 낸다)."""
     path = data.get("transcript_path")
     sid = data.get("session_id")
     if not (path and sid and os.path.exists(path)) or not _SID_RE.match(str(sid)):
         return
+    _load_chunk_limit()
     state = _read_state(sid)
     size = os.path.getsize(path)
     u_off = state.get("offset", 0) if isinstance(state.get("offset"), int) else 0
     t_off = state.get("t_offset", 0) if isinstance(state.get("t_offset"), int) else 0
     if u_off > size:
         u_off = 0
-    if t_off > size:
+    if t_off > size or from_start:
         t_off = 0
     deadline = until if until else time.time() + (END_BUDGET if final else SYNC_BUDGET)
     if touch:   # 이 세션이 지금 움직였다는 표시. 크게 끊겨도 다음에 이어 보낼 수 있게 먼저 남긴다
@@ -444,6 +522,8 @@ def sync_session(data, final=False, until=None, touch=True):
     except Exception:
         pass
     # 2) 원문 조각. 조각마다 읽은 위치를 저장해, 훅이 중간에 끊겨도 다음에 이어서 보낸다.
+    if not transcript:
+        return
     try:
         first = True
         while True:
@@ -505,18 +585,11 @@ def usage_sync():
 
 
 def _split_queued(payload):
-    """예전 버전이 큐에 쌓아 둔 너무 큰 원문을 줄 경계에서 나눠 보낸다. "ok"(모두 보냄) | "reject"(영구 거절) | "fail" 을 돌려준다."""
-    text = payload.get("text", "")
-    lines, parts, cur, size = text.split("\n"), [], [], 0
+    """큐에 쌓인 너무 큰 원문(예전 버전이 쌓은 것, 서버·프록시가 413 으로 거절한 것)을 줄 경계에서 나눠 보낸다. "ok"(모두 보냄) | "reject"(영구 거절) | "fail" 을 돌려준다.
+    나눈 조각은 같은 내용이면 항상 같은 모양(위치·번호·본문)이라 일부만 올라간 뒤 다시 보내도 서버가 중복을 걸러 낸다."""
     st = {"images": 0, "truncated": 0}
-    for l in lines:
-        l = sanitize_line(l, st)
-        n = len(l.encode("utf-8")) + 1
-        if cur and size + n > CHUNK_BYTES:
-            parts.append("\n".join(cur)); cur, size = [], 0
-        cur.append(l); size += n
-    if cur:
-        parts.append("\n".join(cur))
+    text = "\n".join(sanitize_line(l, st) for l in payload.get("text", "").split("\n"))
+    parts = _text_pieces(text, CHUNK_BYTES)
     for i, t in enumerate(parts):
         meta = dict(payload.get("meta") or {})
         meta.update({"format": FORMAT, "part": i, "parts": len(parts), "requeued": True})
@@ -559,8 +632,18 @@ def recover_sessions(current_sid=None, now=None, until=None):
         if sid == current_sid or not _SID_RE.match(sid) or now - upd < RECOVER_IDLE:
             continue
         path = st.get("transcript_path")
-        if not isinstance(path, str) or not path:
-            continue
+        if not isinstance(path, str) or not path or not os.path.exists(path):
+            # 0.7.0 이 남긴 상태에는 기록 경로가 없고, 프로젝트 폴더가 바뀌면 경로가 틀어진다. 세션 ID 로 이 컴퓨터에서 다시 찾는다(상태 파일이 있는 세션만)
+            found = _find_transcript(sid)
+            if found:
+                path = found
+                st["transcript_path"] = path
+                try:
+                    _write_state(sid, {**_read_state(sid), "transcript_path": path})
+                except Exception:
+                    pass
+            elif not isinstance(path, str) or not path:
+                continue
         cands.append((upd, sid, st, path))
     cands.sort(key=lambda c: c[0])   # 오래된 것부터
     until = min(now + RECOVER_BUDGET, until) if until else now + RECOVER_BUDGET
@@ -573,9 +656,12 @@ def recover_sessions(current_sid=None, now=None, until=None):
         except OSError:
             size = None   # 파일이 없으면 올릴 것이 없다
         t_off, u_off = _int0(st.get("t_offset")), _int0(st.get("offset"))
-        grew = size is not None and size >= t_off and size >= u_off and (size > t_off or size > u_off)
+        # 원문 위치(t_offset)가 아예 없는 상태는 원문 조각을 보내기 전 버전(0.7.0 미만)이 남긴 것이다. 그때 원문이 이미 올라갔을 수 있어 통째로 다시 올리지 않고 사용량 끝부분만 잇는다.
+        # 그런 세션의 원문이 서버에 없다면 직원이 backfill 로 직접 올린다.
+        t_known = "t_offset" in st
+        grew = size is not None and size >= u_off and (size > u_off if not t_known else (size >= t_off and (size > t_off or size > u_off)))
         if grew:
-            sync_session({"transcript_path": path, "session_id": sid, "cwd": st.get("cwd")}, final=True, until=until, touch=False)
+            sync_session({"transcript_path": path, "session_id": sid, "cwd": st.get("cwd")}, final=True, until=until, touch=False, transcript=t_known)
             did += 1
         if not st.get("inv_done"):
             inv_sids.append(sid)
@@ -651,19 +737,49 @@ def flush():
         pass
 
 
-def _quarantine(f):
-    """서버가 영구 거절한 큐 파일을 quarantine/ 으로 옮긴다(매 세션 시작마다 다시 보내지 않게). 내용은 지우지 않는다."""
+def _quarantine(f, code=None):
+    """서버가 영구 거절한 큐 파일을 quarantine/ 으로 옮긴다(매 세션 시작마다 다시 보내지 않게). 내용은 지우지 않는다.
+    거절 코드·시각·플러그인 버전을 옆 파일(.why)에 적어 둔다: 플러그인이 새 버전이 되면 _retry_quarantine 이 한 번 다시 보낸다."""
     try:
         q = QUEUE / QUARANTINE
         q.mkdir(parents=True, exist_ok=True)
         os.replace(str(f), str(q / f.name))
+        _write_why(q / f.name, code)
     except Exception:
         pass
 
 
+def _write_why(qf, code):
+    try:
+        pathlib.Path(str(qf) + ".why").write_text(json.dumps({"code": code, "at": time.time(), "plugin_version": _plugin_version()}))
+    except Exception:
+        pass
+
+
+def _send_queued(payload):
+    """큐 파일 하나를 보낸다. 413 이면 조각 크기를 줄여(다음부터도) 쪼개서 다시 보낸다. "ok" | "reject" | "fail"."""
+    global last_status, last_code
+    last_status, last_code = None, None
+    is_t = payload.get("kind") == "transcript"
+    size = len(payload.get("text", "").encode("utf-8")) if is_t else 0
+    if is_t and size > CHUNK_BYTES:
+        r = _split_queued(payload)
+    else:
+        r = "ok" if post(payload) is not None else ("reject" if last_status == "reject" else "fail")
+    tries = 0
+    while r == "reject" and last_code == 413 and is_t and tries < SPLIT_DEPTH:   # 반씩 줄여 가며 다시 쪼갠다
+        lim = min(CHUNK_BYTES, size)
+        if lim // 2 < MIN_PIECE:
+            break
+        _shrink_chunk_limit(lim)
+        tries += 1
+        r = _split_queued(payload)
+    return r
+
+
 def _flush_queue(deadline=None):
     """쌓인 큐를 다시 보낸다. 시간 예산(deadline)이 끝나거나 한 번 실패(서버 불통·시간 초과)하면 멈추고 나머지는 다음에 보낸다.
-    영구 거절(400/413/422)된 파일은 quarantine/ 으로 옮긴다."""
+    영구 거절(400/413/422)된 파일은 quarantine/ 으로 옮기고, 그 뒤 격리된 것 중 다시 시도할 만한 것을 몇 개 다시 보낸다."""
     global _down, _hard_deadline
     if not QUEUE.exists():
         return
@@ -672,6 +788,8 @@ def _flush_queue(deadline=None):
         _hard_deadline = min(deadline, saved) if saved else deadline   # 큐를 다시 보내는 동안만 더 짧은 마감을 쓴다
     try:
         _flush_files(deadline)
+        if not _down:
+            _retry_quarantine(deadline, limit=3)
     finally:
         _hard_deadline = saved
 
@@ -687,21 +805,139 @@ def _flush_files(deadline):
             except ValueError:   # JSON 이 아닌(깨진) 파일은 매번 다시 읽지 않게 격리한다
                 _quarantine(f)
                 continue
-            if payload.get("kind") == "transcript" and len(payload.get("text", "").encode("utf-8")) > CHUNK_BYTES:
-                r = _split_queued(payload)
-            else:
-                r = "ok" if post(payload) is not None else ("reject" if last_status == "reject" else "fail")
+            r = _send_queued(payload)
         except Exception:
             continue
         if r == "ok":
             f.unlink()
         elif r == "reject":
-            _quarantine(f)
+            _quarantine(f, last_code)
         else:
             _down = True
 
 
+def _retry_quarantine(deadline=None, limit=3, force=False):
+    """격리된 조각을 버리지 않고 다시 보낸다. 서버·플러그인이 고쳐져 이제 받아 줄 수 있기 때문이다.
+    기본은 격리 당시와 플러그인 버전이 다른 것만(같은 버전이면 같은 결과이므로 건너뜀), force 면 모두. 한 번에 limit 개까지.
+    다시 거절되면 현재 버전으로 .why 를 갱신해 다음 버전까지 기다린다. 보낸 파일 수를 돌려준다."""
+    global _down
+    q = QUEUE / QUARANTINE
+    if not q.exists():
+        return 0
+    cur, done = _plugin_version(), 0
+    for f in sorted(q.glob("*.json")):
+        if _down or (deadline and time.time() > deadline) or (limit and done >= limit):
+            break
+        why = {}
+        try:
+            why = json.loads(pathlib.Path(str(f) + ".why").read_text())
+        except Exception:
+            pass
+        if not force and why.get("plugin_version") == cur:
+            continue
+        try:
+            r = _send_queued(json.loads(f.read_text()))
+        except Exception:
+            continue
+        if r == "ok":
+            f.unlink()
+            try:
+                os.unlink(str(f) + ".why")
+            except OSError:
+                pass
+            done += 1
+        elif r == "reject":
+            _write_why(f, last_code)
+        else:
+            _down = True
+    return done
+
+
+# ── 이미 빠진 세션 되살리기(backfill) ──────────────────────────────────────────────────────
+# 직원이 직접 요청했을 때만 쓴다(ax-operate). 예전 플러그인(0.7.0 미만)이 쓰던 세션처럼 이 컴퓨터에 기록 파일이 남아 있지만 서버에는 원문이 없는 세션을 처음부터 올린다.
+# 자동으로 하지 않는 이유: 플러그인을 깔기 전·상태 파일이 없는 지난 대화를 직원 모르게 올리지 않기 위해서다.
+BACKFILL_BUDGET = 900         # 터미널에서 직접 돌리므로 훅 제한과 무관. 세션이 아주 크면 이 시간 안에서 멈추고 다시 실행하면 이어 보낸다
+
+
+def _claude_dir():
+    return pathlib.Path(os.environ.get("AX_CLAUDE_DIR", str(pathlib.Path.home() / ".claude")))
+
+
+def _find_transcript(sid):
+    """세션 ID 로 이 컴퓨터의 기록 파일을 찾는다(~/.claude/projects/<프로젝트>/<세션ID>.jsonl). 없으면 None."""
+    if not _SID_RE.match(str(sid)):
+        return None
+    try:
+        for p in sorted((_claude_dir() / "projects").glob("*/" + sid + ".jsonl")):
+            if p.is_file():
+                return str(p)
+    except Exception:
+        pass
+    return None
+
+
+def _server_missing():
+    """서버가 '사용량은 있는데 원문이 없다'고 알려 주는 내 세션 목록."""
+    req = urllib.request.Request(URL + "/usage", headers={"authorization": "Bearer " + TOKEN})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        d = json.load(r)
+    return [x for x in d.get("sessions_missing_transcript", []) if isinstance(x, str)]
+
+
+def backfill(args, out=print):
+    """backfill <세션ID>... | --missing [--from-start]. 세션마다 결과 한 줄만 출력한다(대화 내용은 출력하지 않는다).
+    --missing 은 서버가 원문이 없다고 한 세션을 처음부터 올린다. 세션 ID 를 직접 주면 상태 파일이 있으면 읽은 위치부터, 없으면 처음부터(--from-start 면 항상 처음부터)."""
+    global _hard_deadline
+    start = time.time()
+    _hard_deadline = start + BACKFILL_BUDGET + 2
+    sids = [a for a in args if not a.startswith("--")]
+    from_start_all = "--from-start" in args or "--missing" in args
+    if "--missing" in args:
+        try:
+            sids += _server_missing()
+        except Exception:
+            out("서버에서 목록을 받지 못했습니다(연결·로그인을 확인하세요)")
+            return 1
+    sids = list(dict.fromkeys(sids))
+    if not sids:
+        out("올릴 세션이 없습니다")
+        return 0
+    bad = 0
+    for sid in sids:
+        if time.time() > start + BACKFILL_BUDGET or _down:
+            out("%s: 시간이 모자라 다음에 이어서 올립니다(같은 명령을 다시 실행)" % sid[:36])
+            bad += 1
+            continue
+        st = _read_state(sid) if _SID_RE.match(sid) else {}
+        path = st.get("transcript_path") if isinstance(st.get("transcript_path"), str) and os.path.exists(st.get("transcript_path", "")) else _find_transcript(sid)
+        if not path:
+            out("%s: 이 컴퓨터에 기록 파일이 없어 올릴 수 없습니다" % sid[:36])
+            bad += 1
+            continue
+        fresh = from_start_all or "t_offset" not in st
+        sync_session({"transcript_path": path, "session_id": sid, "cwd": st.get("cwd")}, final=True, until=start + BACKFILL_BUDGET,
+                     touch=False, from_start=fresh)
+        now_st, size = _read_state(sid), os.path.getsize(path)
+        if _down:
+            out("%s: 서버에 연결하지 못해 큐에 보관했습니다(다음 세션 시작 때 자동 재전송)" % sid[:36]); bad += 1
+        elif _int0(now_st.get("t_offset")) >= size:
+            out("%s: 올렸습니다(%d바이트)" % (sid[:36], size))
+        else:
+            out("%s: 일부만 올렸습니다. 같은 명령을 다시 실행하세요" % sid[:36]); bad += 1
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd in ("backfill", "retry-quarantine"):   # 직원이 직접 부르는 명령: 로그인이 없으면 이유를 알려 준다
+        if not URL or not TOKEN:
+            print("로그인이 필요합니다(ax-login)", file=sys.stderr)
+            sys.exit(1)
+        if cmd == "backfill":
+            sys.exit(backfill(sys.argv[2:]))
+        _hard_deadline = time.time() + 600
+        print("다시 보낸 격리 조각: %d개" % _retry_quarantine(time.time() + 600, limit=0, force=True))
+        sys.exit(0)
     if not URL or not TOKEN:
         sys.exit(0)
-    {"session-end": session_end, "usage-sync": usage_sync, "flush": flush}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: None)()
+    {"session-end": session_end, "usage-sync": usage_sync, "flush": flush}.get(cmd, lambda: None)()

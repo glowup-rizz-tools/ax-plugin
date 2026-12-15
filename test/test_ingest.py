@@ -526,6 +526,215 @@ class Recover(unittest.TestCase):
         self.assertGreaterEqual(len(list(ing.QUEUE.glob("*.json"))), 1)
 
 
+class NoLoss(unittest.TestCase):
+    """원문이 빠지지 않게 하는 동작: 413 쪼개 보내기, 격리 조각 재전송, 경로를 잃은 세션 찾기, backfill. 합성 데이터만."""
+    def setUp(self):
+        ing._down = False
+        self.tmp = tempfile.mkdtemp()
+        os.environ["AX_HOME"], os.environ["AX_CLAUDE_DIR"] = tempfile.mkdtemp(), tempfile.mkdtemp()
+        ing.STATE_DIR = pathlib.Path(self.tmp) / "state"
+        ing.QUEUE = pathlib.Path(self.tmp) / "queue"
+        ing.CHUNK_BYTES = 900_000
+        ing.RECOVER_BUDGET, ing.RECOVER_MAX_SESSIONS = 20, 5
+        ing._hard_deadline = None
+        self.sent, self.limit, self.reject = [], None, None
+        ing.post = self.fake_post
+        sys.stdin = __import__("io").StringIO("")
+
+    def fake_post(self, p, deadline=None):
+        ing.last_code = None
+        if self.reject and self.reject(p):
+            ing.last_status, ing.last_code = "reject", self.reject_code
+            return None
+        if self.limit and len(p.get("text", "").encode()) > self.limit:   # 앞단 프록시가 413 으로 거절하는 크기
+            ing.last_status, ing.last_code = "reject", 413
+            return None
+        ing.last_status = "ok"
+        self.sent.append(p)
+        return {"results": [{"status": "stored"}]}
+
+    reject_code = 400
+
+    def body(self, n, sid="nl-1"):
+        return "\n".join(asst("%s-r%d" % (sid, i), usage=U(1, 1), sid=sid) for i in range(n)) + "\n"
+
+    def transcript(self, sid, n, sub="proj"):
+        d = pathlib.Path(os.environ["AX_CLAUDE_DIR"]) / "projects" / sub
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / (sid + ".jsonl")
+        f.write_text(self.body(n, sid), encoding="utf8")
+        return f
+
+    def tr(self):
+        return [p for p in self.sent if p.get("kind") == "transcript"]
+
+    def joined(self):
+        return "".join(p["text"] for p in self.tr())
+
+    def test_413_splits_chunk_and_everything_arrives_in_order(self):
+        self.limit = 6000
+        text = self.body(40)
+        payload = {"kind": "transcript", "session_id": "nl-1", "purpose": "build", "text": text, "meta": {"from_offset": 0, "to_offset": len(text), "final": True}}
+        self.assertGreater(len(text.encode()), 6000)
+        ing.MIN_PIECE = 500
+        self.assertTrue(ing.send_or_queue(payload))
+        self.assertEqual(self.joined(), text)                                   # 빠짐없이, 순서대로
+        self.assertTrue(all(len(p["text"].encode()) <= 6000 for p in self.tr()))
+        self.assertEqual(list(ing.QUEUE.glob("*.json")) if ing.QUEUE.exists() else [], [])
+        self.assertEqual(len({(p["meta"]["part"], p["text"]) for p in self.tr()}), len(self.tr()))   # 서버가 서로 다른 조각으로 본다(중복으로 버리지 않는다)
+        self.assertLess(ing.CHUNK_BYTES, 900_000)                                # 다음 조각은 더 작게 만든다
+        self.assertTrue((ing.STATE_DIR / ".chunk-limit").exists())
+
+    def test_learned_chunk_limit_is_used_by_next_sync_and_survives_restart(self):
+        self.limit = 8000
+        ing.MIN_PIECE = 500
+        f = self.transcript("nl-2", 60)
+        ing.sync_session({"transcript_path": str(f), "session_id": "nl-2", "cwd": "/w"}, final=True)
+        self.assertEqual(self.joined(), f.read_text(encoding="utf8"))
+        self.assertEqual(json.loads((ing.STATE_DIR / "nl-2.json").read_text())["t_offset"], f.stat().st_size)
+        ing.CHUNK_BYTES = 900_000                                                # 새 실행: 파일에서 배운 크기를 읽는다
+        ing._load_chunk_limit()
+        self.assertLess(ing.CHUNK_BYTES, 900_000)
+
+    def test_request_body_keeps_korean_as_utf8_and_survives_lone_surrogate(self):
+        body = ing._body({"text": "한글" * 100})
+        self.assertLess(len(body), 100 * 2 * 3 + 100)                             # \\uXXXX 로 풀면 두 배(1200바이트)
+        self.assertEqual(json.loads(body)["text"], "한글" * 100)
+        self.assertEqual(json.loads(ing._body({"text": "a\ud83db"}))["text"], "a\ud83db")
+
+    def test_huge_single_line_is_cut_not_lost(self):
+        parts = ing._text_pieces("a" * 1000 + "\n" + "가" * 5000 + "\n끝", 800)
+        self.assertEqual("\n".join(parts).replace("\n", ""), "a" * 1000 + "가" * 5000 + "끝")
+        self.assertTrue(all(len(x.encode()) <= 800 for x in parts))
+
+    def test_413_that_never_clears_is_queued_not_dropped(self):
+        self.limit = 10
+        ing.MIN_PIECE = 5
+        text = self.body(20)
+        self.assertFalse(ing.send_or_queue({"kind": "transcript", "session_id": "nl-3", "text": text}))
+        queued = [json.loads(f.read_text())["text"] for f in sorted(ing.QUEUE.glob("*.json"))]
+        self.assertTrue(queued)
+        self.assertLessEqual(len(queued), 20)                                     # 끝없이 쪼개 파일을 늘리지 않는다
+        self.assertEqual("".join(sorted(queued, key=text.index)), text)           # 버리지 않고 큐에 모두 둔다
+        self.assertFalse(ing._down)                                               # 서버가 죽은 게 아니다
+
+    def test_quarantine_keeps_reason_and_retries_only_after_version_change(self):
+        ing.enqueue({"kind": "transcript", "session_id": "nl-4", "text": "x" * 50})
+        self.reject = lambda p: True
+        ing._flush_queue()
+        q = ing.QUEUE / "quarantine"
+        files = list(q.glob("*.json"))
+        self.assertEqual(len(files), 1)
+        why = json.loads(pathlib.Path(str(files[0]) + ".why").read_text())
+        self.assertEqual(why["code"], 400)
+        self.sent.clear()
+        self.reject = None
+        ing._flush_queue()                                                        # 같은 버전: 같은 결과일 테니 다시 보내지 않는다
+        self.assertEqual(self.sent, [])
+        ing._plugin_version = lambda: "99.0.0"                                   # 새 버전 설치
+        self.addCleanup(lambda: setattr(ing, "_plugin_version", REAL_VERSION))
+        ing._flush_queue()
+        self.assertEqual(len(self.tr()), 1)                                       # 버리지 않고 다시 올렸다
+        self.assertEqual(list(q.glob("*")), [])
+
+    def test_still_rejected_quarantine_waits_for_next_version(self):
+        ing.enqueue({"kind": "transcript", "session_id": "nl-5", "text": "y" * 50})
+        self.reject = lambda p: True
+        ing._flush_queue()
+        ing._plugin_version = lambda: "99.0.0"
+        self.addCleanup(lambda: setattr(ing, "_plugin_version", REAL_VERSION))
+        self.assertEqual(ing._retry_quarantine(), 0)
+        why = json.loads(next((ing.QUEUE / "quarantine").glob("*.why")).read_text())
+        self.assertEqual(why["plugin_version"], "99.0.0")
+        n = []
+        self.reject = lambda p: n.append(1) or True
+        ing._retry_quarantine()
+        self.assertEqual(n, [])                                                   # 같은 버전에서 또 시도하지 않는다
+        self.reject = None
+        self.assertEqual(ing._retry_quarantine(force=True), 1)                    # 직원이 직접 다시 보내기
+        self.assertEqual(list((ing.QUEUE / "quarantine").glob("*")), [])
+
+    def test_quarantine_retry_is_bounded_per_flush(self):
+        for i in range(6):
+            ing.enqueue({"kind": "transcript", "session_id": "nl-6", "text": "z%d" % i})
+        self.reject = lambda p: True
+        ing._flush_queue()
+        self.reject = None
+        ing._plugin_version = lambda: "99.0.0"
+        self.addCleanup(lambda: setattr(ing, "_plugin_version", REAL_VERSION))
+        ing._flush_queue()
+        self.assertEqual(len(self.tr()), 3)                                       # 세션 시작 때마다 최대 3개(훅 시간 보호)
+
+    def test_queued_413_file_is_split_on_flush(self):
+        self.limit = 7000
+        ing.MIN_PIECE = 500
+        text = self.body(50)
+        ing.enqueue({"kind": "transcript", "session_id": "nl-7", "text": text, "meta": {"from_offset": 0}})
+        ing._flush_queue()
+        self.assertEqual(self.joined(), text)
+        self.assertEqual(list(ing.QUEUE.glob("*.json")), [])
+        self.assertFalse((ing.QUEUE / "quarantine").exists())
+
+    def test_state_without_path_is_found_by_session_id(self):
+        f = self.transcript("nl-8", 20)
+        ing.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (ing.STATE_DIR / "nl-8.json").write_text(json.dumps({"offset": 0, "t_offset": 0}))   # 0.7.0 이 남긴 상태: 경로·시각 없음
+        os.utime(ing.STATE_DIR / "nl-8.json", (time.time() - 7200,) * 2)
+        ing.flush()
+        self.assertEqual(self.joined(), f.read_text(encoding="utf8"))
+        self.assertEqual(json.loads((ing.STATE_DIR / "nl-8.json").read_text())["transcript_path"], str(f))
+
+    def test_moved_project_folder_is_found_by_session_id(self):
+        f = self.transcript("nl-9", 10, "new-project-folder")
+        ing.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (ing.STATE_DIR / "nl-9.json").write_text(json.dumps({"offset": 0, "t_offset": 0, "transcript_path": "/old/place/nl-9.jsonl", "updated": time.time() - 7200}))
+        ing.flush()
+        self.assertEqual(self.joined(), f.read_text(encoding="utf8"))
+
+    def test_pre_0_7_state_only_continues_usage_and_does_not_resend_transcript(self):
+        f = self.transcript("nl-10", 10)
+        ing.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (ing.STATE_DIR / "nl-10.json").write_text(json.dumps({"offset": 0, "transcript_path": str(f), "updated": time.time() - 7200}))   # t_offset 없음
+        ing.flush()
+        self.assertEqual(self.tr(), [])                                           # 예전 버전이 이미 올렸을 수 있어 통째로 다시 올리지 않는다
+        usage = [e for p in self.sent for e in p.get("events", [])]
+        self.assertEqual(len(usage), 10)
+        n = len(self.sent); ing.flush()
+        self.assertEqual(len(self.sent), n)                                       # 다음 세션 시작에서 다시 처리하지 않는다(처리 순번을 먹지 않는다)
+
+    def test_backfill_uploads_session_without_state_from_start(self):
+        f = self.transcript("nl-11", 30)
+        lines = []
+        rc = ing.backfill(["nl-11"], out=lines.append)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.joined(), f.read_text(encoding="utf8"))
+        self.assertTrue(self.tr()[-1]["meta"]["final"])
+        self.assertEqual(self.tr()[0]["meta"]["from_offset"], 0)
+        self.assertNotIn(SECRET, "\n".join(lines))                               # 안내 줄에는 대화 내용이 없다
+        self.assertIn("올렸습니다", lines[0])
+
+    def test_backfill_missing_uses_server_list_and_reports_absent_files(self):
+        f = self.transcript("nl-12", 5)
+        ing._server_missing = lambda: ["nl-12", "ax-verify-synthetic-only"]
+        lines = []
+        rc = ing.backfill(["--missing"], out=lines.append)
+        self.assertEqual(rc, 1)                                                   # 하나는 올릴 수 없었음
+        self.assertEqual(self.joined(), f.read_text(encoding="utf8"))
+        self.assertTrue(any("기록 파일이 없어" in l for l in lines))
+
+    def test_backfill_server_down_keeps_data_in_queue(self):
+        self.transcript("nl-13", 5)
+        ing.post = lambda p, deadline=None: None                                  # 연결 실패
+        ing.last_status = "fail"
+        lines = []
+        self.assertEqual(ing.backfill(["nl-13"], out=lines.append), 1)
+        self.assertGreaterEqual(len(list(ing.QUEUE.glob("*.json"))), 1)
+        self.assertIn("큐에 보관", lines[0])
+
+
+REAL_VERSION = ing._plugin_version
+
+
 class FakeResp:
     def __init__(self, code, obj): self.status, self.code, self._b = code, code, json.dumps(obj).encode()
     def __enter__(self): return self
