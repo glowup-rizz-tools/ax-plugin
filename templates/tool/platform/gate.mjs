@@ -32,6 +32,9 @@ async function defaultFetchPem(region, kid) {
 
 export function createGate({ env = process.env, fetchPem = defaultFetchPem, now = () => Date.now(), upstream = { host: '127.0.0.1', port: APP_PORT } } = {}) {
   const albArn = (env.AX_ALB_ARN ?? '').trim();
+  // 회사 전체 공개 도구: AX_TOOL_OPEN=company 이면 허용 목록 없이 "회사 로그인(ALB 서명 확인)을 한 직원"이면 통과한다. 서명자·서명·만료 확인은 그대로다.
+  // 이 값은 서버가 배포 때 넣고(관리자만 설정), 비어 있으면 아래 허용 목록 방식이다.
+  const open = (env.AX_TOOL_OPEN ?? '').trim() === 'company';
   const allowed = new Set((env.AX_TOOL_ALLOWED ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean));
   const pemCache = new Map(); // kid → { pem, at }
   let ready = false;
@@ -48,7 +51,7 @@ export function createGate({ env = process.env, fetchPem = defaultFetchPem, now 
   // 통과하면 소문자 이메일, 아니면 null
   async function identify(token) {
     try {
-      if (!albArn || allowed.size === 0 || typeof token !== 'string') return null;
+      if (!albArn || (allowed.size === 0 && !open) || typeof token !== 'string') return null;
       const parts = token.split('.');
       if (parts.length !== 3) return null;
       const header = JSON.parse(decode(parts[0]).toString('utf8'));
@@ -62,7 +65,7 @@ export function createGate({ env = process.env, fetchPem = defaultFetchPem, now 
       const claims = JSON.parse(decode(parts[1]).toString('utf8'));
       if (!(Number(claims.exp) > now() / 1000)) return null;
       const email = String(claims.email ?? '').trim().toLowerCase();
-      return email && allowed.has(email) ? email : null;
+      return email && (open || allowed.has(email)) ? email : null;
     } catch {
       return null;
     }
