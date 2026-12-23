@@ -8,7 +8,7 @@
 | Node.js 22.18 이상([nodejs.org](https://nodejs.org) LTS) | 도구를 실행하고 배포할 때 |
 | Git, [GitHub CLI](https://cli.github.com) | 소스를 회사 저장소에 저장할 때(Windows는 플러그인 실행에도 Git이 필요) |
 
-없는 것이 있으면 "AX 시작" 때 Claude가 알려 줍니다. GitHub 계정은 저장할 때, Railway와 Supabase 계정은 배포할 때 필요하며, 모두 회사 조직에 초대받아야 합니다. "AX 시작" 때 초대받았는지 확인하고, 빠진 곳이 있으면 개발팀에 보낼 요청 문구를 만들어 줍니다.
+없는 것이 있으면 "AX 시작" 때 Claude가 알려 줍니다. GitHub는 저장할 때, Railway와 Supabase는 배포할 때 필요합니다. 셋 다 **팀장에게 받은 회사 계정**으로 로그인하고, 새로 가입하지 않습니다. 비밀번호는 Claude에게 알려 주지 말고 로그인 화면에 직접 입력하세요.
 
 ## 처음 설치
 Claude Code에서 한 줄씩 입력하고, 끝나면 Claude Code를 다시 시작합니다.

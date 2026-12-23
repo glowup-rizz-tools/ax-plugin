@@ -198,14 +198,13 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         def access(**e):
             c, o = self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 3, o); return c, rows[0], rows[1], rows[2]
         c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
-        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "수락"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[초대 필요]"),
+        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"),
                             ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
-                            ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[초대 필요]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
+                            ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
             got = access(**env); self.assertEqual(got[0], 1, env); self.assertIn(msg, got[i])
         # 안내에 적힌 이름과 실제로 확인하는 이름이 같다
-        for name in ("ax-start", "ax-deploy"):
-            text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-            for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
+        text = (ROOT / "skills/ax-deploy/SKILL.md").read_text(encoding="utf-8")
+        for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
 
     def test_save(self):
         gh, state, bare = self.d / "bin" / "gh", self.d / "repo.json", self.d / "remote.git"
@@ -234,7 +233,7 @@ sys.exit(0)
         (p / ".env.local").write_text("DB_PASSWORD=FIXTUREpw-local\n")
         for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
-        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("초대", o)
+        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("회사 계정", o)
         c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
         files = g(bare, "ls-tree", "-r", "--name-only", "main").split(); self.assertIn("ax-tool.json", files); self.assertNotIn(".env.local", files)
         self.assertIn("7+tester@users.noreply.github.com", g(bare, "log", "main", "--format=%ae"))
