@@ -29,7 +29,7 @@ class T(unittest.TestCase):
         b = self.d / "bin"; b.mkdir(); (b / "railway").write_text(FAKE); (b / "railway").chmod(0o755)
         (self.d / "state.json").write_text("[]")
         self.env = {**os.environ, "PATH": "%s%s%s" % (b, os.pathsep, os.environ["PATH"]), "AX_RAILWAY_CONFIG": str(self.d / "rw.json"), "AX_NOTICE_FILE": str(self.d / "notice.json"),
-                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01"}
+                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01", "AX_START_FILE": str(self.d / "start.json")}
 
     def tearDown(self): self.tmp.cleanup()
 
@@ -141,8 +141,72 @@ class T(unittest.TestCase):
         finally: s.shutdown(); s.server_close()
         self.assertEqual(self.run_tool("verify", p, "--url", "http://example.com")[0], 1)
 
+    # ---- 화면만 있는 도구, 이원화, DB 구조
+    def test_ui_only_split_and_schema(self):
+        st = lambda n, f: self.check(self.make(n, f), "--offline")["stack"]
+        s = st("ui1", {"index.html": "<table></table><script>const mockOrders = [{id:1}]</script>"})
+        self.assertTrue(s["ui_only"]); self.assertTrue(s["mock_data"]); self.assertIn("저장 기능 없음", " ".join(s["convert"]))
+        s = st("ui2", {"package.json": '{"dependencies":{"next":"16"},"devDependencies":{"typescript":"5"}}', "a.tsx": "export const A = 1"}); self.assertTrue(s["ui_only"]); self.assertFalse(s["mock_data"]); self.assertEqual(s["level"], "convert")
+        s = st("two", {"requirements.txt": "streamlit\nopenpyxl\npsycopg2\n", "app.py": "import openpyxl, psycopg2"})
+        self.assertTrue(s["split_data"]); self.assertFalse(s["ui_only"]); self.assertIn("데이터 이원화", " ".join(s["convert"]))
+        for i, f in enumerate(({"s.sql": "CREATE TABLE a (id serial PRIMARY KEY, b_id int REFERENCES b(id));"}, {"schema.prisma": "id Int @id @default(autoincrement())\nb B @relation(fields: [bId], references: [id])"},
+                               {"m.py": "b = db.Column(ForeignKey('b.id'))\nx = 'INTEGER PRIMARY KEY AUTOINCREMENT'"})):
+            self.assertEqual(len(st("sc%d" % i, {"app.py": "x", **f})["schema"]), 2, f)
+        self.assertEqual(st("sc9", {"app.py": "serial = 1  # references", "s.sql": "-- 물리 FOREIGN KEY 금지\nCREATE TABLE a (id uuid);"})["schema"], [])
+
+    # ---- 저장소에 저장
+    def test_save(self):
+        gh, state, bare = self.d / "bin" / "gh", self.d / "repo.json", self.d / "remote.git"
+        gh.write_text(r'''#!%s
+import json, os, subprocess, sys
+a = sys.argv[1:]; st, bare = %r, %r
+if os.environ.get("FAKE_GH_OUT"): sys.exit(1)
+if a[:2] == ["api", "user"]: print('{"login":"tester","id":7}'); sys.exit(0)
+if a[:2] == ["repo", "view"]:
+    if not os.path.exists(st): sys.exit(1)
+    print(open(st).read()); sys.exit(0)
+if a[:2] == ["repo", "create"]:
+    if os.environ.get("FAKE_NO_ORG") or "--private" not in a: sys.exit(1)
+    subprocess.run(["git", "init", "-q", "--bare", bare], check=True); open(st, "w").write('{"isPrivate": true}')
+    sys.exit(subprocess.run(["git", "remote", "add", "origin", "https://github.com/" + a[2] + ".git"]).returncode)
+sys.exit(0)
+''' % (sys.executable, str(state), str(bare))); gh.chmod(0o755)
+        cfg = self.d / "gitconfig"; cfg.write_text('[url "%s"]\n\tinsteadOf = https://github.com/test-org/ax-demo-tool.git\n' % bare)
+        self.env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1", AX_GITHUB_ORG="test-org")
+        g = lambda d, *a: subprocess.run(["git", *a], cwd=d, env=self.env, capture_output=True, text=True).stdout
+        save = lambda *a, **e: self.run_tool("save", p, *a, **e)
+
+        self.assertIn("ax-convert", self.run_tool("save", self.make("plain", {"index.html": "x"}))[1])
+        p = self.created(); self.assertIn("로그인", save(FAKE_GH_OUT="1")[1])
+        (p / ".env.local").write_text("TOOL_PASSWORD=FIXTUREpw-local\n")
+        for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("src/x.md", POOLER % 5432, "DB 접속 주소"), ("src/y.md", "AKIA" + "A" * 16, "서비스 키")):
+            (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
+        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("초대", o)
+        c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
+        files = g(bare, "ls-tree", "-r", "--name-only", "main").split(); self.assertIn("ax-tool.json", files); self.assertNotIn(".env.local", files)
+        self.assertIn("7+tester@users.noreply.github.com", g(bare, "log", "main", "--format=%ae"))
+        (p / "README.md").write_text("# 바뀜\n"); c, o = save("--message", "설명 고침"); self.assertEqual(c, 0, o); self.assertEqual(g(bare, "log", "main", "-1", "--format=%s").strip(), "설명 고침")
+        self.assertEqual(save()[0], 0)                                   # 바뀐 것이 없어도 실패하지 않는다
+        state.write_text('{"isPrivate": false}'); self.assertIn("비공개 저장소가 아니", save()[1]); state.write_text('{"isPrivate": true}')
+        # 지운 비밀값도 예전 기록에 있으면 막는다
+        (p / "src/z.md").write_text(POOLER % 5432); g(p, "add", "-A"); g(p, "commit", "-qm", "a"); (p / "src/z.md").unlink()
+        c, o = save(); self.assertEqual(c, 1); self.assertIn("예전 기록", o)
+        g(p, "reset", "-q", "--hard", "HEAD~1"); g(p, "remote", "set-url", "origin", "https://github.com/other/repo.git"); self.assertIn("다른 저장소", save()[1])
+        g(p, "remote", "remove", "origin"); self.assertIn("같은 이름", save()[1])
+
+    # ---- 첫 질문
+    def test_first_question(self):
+        hook = lambda d: self.run_tool("hook", inp=json.dumps({"cwd": str(d)})); f = self.d / "start.json"
+        old = self.make("old", {"app.py": "import flask"})
+        c, o = hook(self.d); self.assertEqual(c, 0); self.assertIn("만들어 둔 도구가 있나요", o)
+        self.assertEqual(hook(self.d), (0, "")); f.write_text('{"asked": 1}'); self.assertIn("만들어 둔 도구", hook(self.d)[1])
+        self.assertEqual(self.run_tool("answer", "maybe")[0], 1)
+        self.assertEqual(self.run_tool("answer", "no")[0], 0); self.assertEqual(hook(self.d), (0, "")); self.assertEqual(hook(old), (0, ""))
+        self.run_tool("answer", "yes"); self.assertEqual(hook(self.d), (0, "")); self.assertIn("AX 도구 점검", hook(old)[1])
+
     # ---- 세션 시작 알림
     def test_hook(self):
+        self.run_tool("answer", "yes")
         hook = lambda d: self.run_tool("hook", inp=json.dumps({"cwd": str(d)}))
         p = self.make("old", {"app.py": "import flask"}); before = sorted(x.name for x in p.iterdir())
         c, o = hook(p); self.assertEqual(c, 0); self.assertIn("Python → TypeScript", o); self.assertIn("Railway", o)

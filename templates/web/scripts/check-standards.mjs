@@ -216,6 +216,49 @@ if (exists('db/migrations')) {
     if (!/^\d{3}_[a-z0-9_]+\.sql$/.test(f)) bad('R10', '파일 이름은 NNN_설명.sql(영문 소문자·숫자·밑줄)이어야 합니다', `db/migrations/${f}`);
     for (const [re, msg] of RULES) for (const m of sql.matchAll(re)) bad('R10', msg, `db/migrations/${f}:${sql.slice(0, m.index).split('\n').length}`);
   }
+  checkRelations();
+}
+
+// 논리 FK: `<표>_id` 컬럼이 이 도구의 표를 가리키면 관계 주석(의미·삭제 정책)과 그 컬럼으로 시작하는 인덱스가 있어야 한다.
+// 주석과 인덱스는 뒤 번호 파일에 있어도 된다(이미 적용한 파일을 고치지 않게).
+function checkRelations() {
+  const raw = fs.readdirSync(migDir).filter((x) => x.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(migDir, f), 'utf8')).join('\n');
+  const sql = raw.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'/g, ' ').replaceAll('"', '');
+  const tables = new Set();
+  const cols = [];
+  const indexed = new Set();
+  const add = (table, col) => indexed.add(`${table}.${col}`.toLowerCase());
+  for (const m of sql.matchAll(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\.)?(\w+)\s*\(/gi)) {
+    const table = m[1].toLowerCase();
+    tables.add(table);
+    const parts = [''];
+    for (let i = m.index + m[0].length, depth = 1; i < sql.length && depth > 0; i += 1) {
+      if (sql[i] === '(') depth += 1;
+      if (sql[i] === ')') depth -= 1;
+      if (depth === 1 && sql[i] === ',') parts.push('');
+      else if (depth > 0) parts[parts.length - 1] += sql[i];
+    }
+    for (const part of parts) {
+      const key = part.match(/\b(?:PRIMARY\s+KEY|UNIQUE)\s*\(\s*(\w+)/i);
+      if (key) add(table, key[1]);
+      const col = part.trim().match(/^(\w+)_id\s+\w+/i);
+      if (!col) continue;
+      cols.push([table, col[1].toLowerCase()]);
+      if (/\bUNIQUE\b|\bPRIMARY\s+KEY\b/i.test(part)) add(table, `${col[1]}_id`);
+    }
+  }
+  for (const m of sql.matchAll(/\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:\w+\.)?(\w+)([^;]*)/gi)) {
+    for (const c of m[2].matchAll(/\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(\w+)_id\s+\w+/gi)) cols.push([m[1].toLowerCase(), c[1].toLowerCase()]);
+    for (const c of m[2].matchAll(/\b(?:PRIMARY\s+KEY|UNIQUE)\s*\(\s*(\w+)/gi)) add(m[1], c[1]);
+  }
+  for (const m of sql.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+[^;]*?\bON\s+(?:\w+\.)?(\w+)\s*(?:USING\s+\w+\s*)?\(\s*(\w+)/gi)) add(m[1], m[2]);
+  for (const [table, ref] of cols) {
+    if (!tables.has(ref)) continue;
+    const at = `${table}.${ref}_id`;
+    const note = raw.match(new RegExp(`--[^\\n]*\\b${table}\\.${ref}_id\\s*->\\s*${ref}\\.\\w+[^\\n]*(?:\\n[ \\t]*--[^\\n]*)*`, 'i'))?.[0] ?? '';
+    if (!note.includes('의미:') || !note.includes('삭제 정책:')) bad('R10', `논리 FK 주석이 없습니다. "-- 관계: ${at} -> ${ref}.id (논리 FK)" 아래에 "-- 의미:"와 "-- 삭제 정책:"을 적으세요`, at);
+    if (!indexed.has(at)) bad('R10', '논리 FK 컬럼으로 시작하는 인덱스가 없습니다', at);
+  }
 }
 
 // R7 테스트

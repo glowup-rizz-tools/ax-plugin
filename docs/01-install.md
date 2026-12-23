@@ -6,9 +6,9 @@
 | Claude Code | 항상 |
 | Python 3.8 이상 | 도구 점검·만들기·배포 |
 | Node.js 22.18 이상([nodejs.org](https://nodejs.org) LTS) | 도구를 실행하고 배포할 때 |
-| Git(Windows만 필수) | 플러그인의 명령 실행 |
+| Git, [GitHub CLI](https://cli.github.com) | 소스를 회사 저장소에 저장할 때(Windows는 플러그인 실행에도 Git이 필요) |
 
-없는 것이 있으면 "AX 시작" 때 Claude가 알려 줍니다. Railway와 Supabase 계정은 배포할 때 만듭니다.
+없는 것이 있으면 "AX 시작" 때 Claude가 알려 줍니다. GitHub 계정은 저장할 때, Railway와 Supabase 계정은 배포할 때 필요하며, 모두 회사 조직에 초대받아야 합니다.
 
 ## 처음 설치
 Claude Code에서 한 줄씩 입력하고, 끝나면 Claude Code를 다시 시작합니다.

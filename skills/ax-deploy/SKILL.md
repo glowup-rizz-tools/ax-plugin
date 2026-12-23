@@ -1,9 +1,11 @@
 ---
 name: ax-deploy
-description: 도구를 Railway(앱)와 Supabase(PostgreSQL 데이터)에 연결하고 배포해 접속 링크를 만든다. 가입과 로그인 안내부터 실제 연결 확인까지 돕는다. "배포해 줘", "레일웨이 연결", "슈퍼베이스 연결", "링크 만들어 줘", "올려 줘", "ax-deploy"라고 하면 쓴다.
+description: 도구의 DB(Supabase)와 앱(Railway)을 한 번에 배포해 접속 링크를 만든다. 가입과 로그인 안내부터 실제 연결 확인까지 돕는다. "배포해 줘", "레일웨이 연결", "슈퍼베이스 연결", "링크 만들어 줘", "올려 줘", "ax-deploy"라고 하면 쓴다.
 ---
 
-# ax-deploy — Supabase 연결 → Railway 배포 → 확인
+# ax-deploy — DB(Supabase) → 앱(Railway) → 확인
+
+**"배포해 줘"는 DB와 앱을 모두 배포하라는 뜻이다.** 앱만 원하는지 DB만 원하는지 묻지 않는다. 앱이 켜지려면 DB 주소가 필요하므로 DB를 먼저 한다. 이미 끝난 쪽은 확인만 하고 건너뛴다. 데이터를 저장하지 않는 도구여도 표준 틀은 DB를 쓰므로 함께 연결한다.
 
 직원이 직접 할 일은 **가입·로그인, 비밀번호 입력, 요금제 선택**뿐이다. 나머지는 Claude가 실행한다.
 명령: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-py.sh" ax-tool.py <명령>` (아래에서는 `ax-tool`로 줄여 쓴다)
@@ -16,26 +18,27 @@ description: 도구를 Railway(앱)와 Supabase(PostgreSQL 데이터)에 연결�
 
 ## 0. 올려도 되는 도구인가
 `ax-tool check <폴더>`를 실행한다. "전환 필요"나 "일부 고쳐야 함"이면 먼저 `ax-convert`로 간다. 접속 잠금이 없는 도구는 누구나 열 수 있게 되므로 `ax-tool deploy`가 거부한다.
+회사 저장소에 아직 저장하지 않았으면 먼저 `ax-save`를 한다.
 
 ## 1. 준비(이 컴퓨터에 한 번만)
 1. `node --version`이 22.18 이상인지 본다. 없으면 https://nodejs.org 에서 LTS를 설치하게 한다.
 2. `railway --version`. 없으면 설치해도 되는지 묻고 `npm install -g @railway/cli`를 실행한다.
-3. `railway whoami`. 로그인이 안 돼 있으면 `railway login`을 실행하고 브라우저에서 직원이 가입·로그인하게 한다. **회사 이메일**을 쓰게 한다. 회사 작업 공간(workspace)이 있으면 그곳을 쓴다.
+3. `railway whoami`. 로그인이 안 돼 있으면 `railway login`을 실행하고 브라우저에서 직원이 가입·로그인하게 한다. **회사 이메일**을 쓰게 한다. 프로젝트는 **회사 작업 공간(workspace)** 에 만든다. 목록에 없으면 개인 공간에 만들지 말고 관리자에게 초대를 요청하게 한다.
 
-## 2. Supabase 만들기(직원 화면에서)
+## 2. DB: Supabase 만들기(직원 화면에서)
 이미 쓰는 Supabase 프로젝트가 있으면 새로 만들지 말고 그것을 쓸지 묻는다. 도구마다 저장 구역(스키마)이 나뉘므로 한 프로젝트를 여러 도구가 함께 써도 표가 섞이지 않는다. 다만 DB 비밀번호를 함께 쓰므로, 민감한 데이터를 다루는 도구는 따로 만든다.
-1. https://supabase.com/dashboard 를 열어 회사 이메일로 로그인하게 한다.
-2. **New project**: 이름은 도구 이름, 지역은 **Seoul (ap-northeast-2)**. DB 비밀번호는 직원이 정해 비밀번호 관리 앱에 저장한다(글자와 숫자로만 24자 이상).
+1. https://supabase.com/dashboard 를 열어 회사 이메일로 로그인하게 한다. 프로젝트는 **회사 조직(Organization) 안에** 만든다. 개인 조직에 만들면 퇴사나 인수인계 때 데이터를 넘겨받기 어렵다. 회사 조직이 목록에 없으면 만들지 말고 관리자에게 초대를 요청하게 한다.
+2. **New project**: 조직(Organization)이 회사 조직인지 먼저 확인한다. 이름은 도구 이름, 지역은 **Seoul (ap-northeast-2)**. DB 비밀번호는 직원이 정해 비밀번호 관리 앱에 저장한다(글자와 숫자로만 24자 이상).
 3. 외부 공개 기능 끄기: **Integrations → Data API**에서 **Enable Data API**를 끈다. 우리 도구는 서버에서만 DB에 접속하므로 필요 없다. 이 기능을 쓰는 다른 도구와 프로젝트를 함께 쓰면 끄지 않는다(표는 기본으로 공개되지 않는 별도 스키마에 만들어진다).
-4. 무료 요금제는 활성 프로젝트가 2개까지이고, 1주일 쓰지 않으면 멈추며, 자동 백업이 없다. **업무에 계속 쓰는 도구는 유료 요금제가 필요하다**고 알리고, 비용은 담당자에게 확인하게 한다. 요금과 한도는 바뀔 수 있으니 https://supabase.com/pricing 과 https://railway.com/pricing 에서 다시 확인한다.
+4. 유료 조직에서는 프로젝트를 추가할 때마다 비용이 늘 수 있다. 만들기 화면에 나오는 비용을 직원이 확인하고 만든다. 무료 요금제는 활성 프로젝트가 2개까지이고, 1주일 쓰지 않으면 멈추며, 자동 백업이 없다. **업무에 계속 쓰는 도구는 유료 요금제가 필요하다**고 알리고, 비용은 담당자에게 확인하게 한다. 요금과 한도는 바뀔 수 있으니 https://supabase.com/pricing 과 https://railway.com/pricing 에서 다시 확인한다.
 
-## 3. 설정 파일 채우기
+## 3. DB: 설정 파일 채우고 연결하기
 1. `ax-tool env-init <폴더>`: `.env.local`을 만들고 접속 비밀번호를 자동으로 넣는다.
 2. Supabase 화면 위쪽 **Connect**를 누르고 **Session pooler** 주소를 복사하게 한다(포트가 **5432**. Direct와 6543 주소는 쓰지 않는다).
 3. `.env.local`을 편집기로 열어 주고(Mac은 `open -e <파일>`, Windows는 `notepad <파일>`), `DATABASE_URL=` 뒤에 주소를 붙여 넣고 `[YOUR-PASSWORD]`를 DB 비밀번호로 바꿔 저장하게 한다. 비밀번호에 `@ # / ? : %` 같은 문자가 있으면 주소가 깨진다.
 4. `ax-tool env-check <폴더>`가 통과하면 폴더에서 `npm ci`와 `npm run db:check`를 실행한다. **"연결 성공"이 나와야 다음으로 간다.**
 
-## 4. Railway에 올리기(도구 폴더 안에서)
+## 4. 앱: Railway에 올리기(도구 폴더 안에서)
 1. `railway status`로 이미 연결된 프로젝트가 있는지 본다. 배포한 적이 있다면 `railway link`로 그 프로젝트에 연결한다.
 2. 처음이면 확인받은 뒤 `railway init --name <도구 이름>`, 이어서 `railway add --service <도구 이름>`. 작업 공간이 여러 개면 `init`에 `--workspace <이름>`을 붙인다.
 3. `ax-tool env-push <폴더> --service <도구 이름>`: 설정값을 Railway에 넣는다(값은 출력하지 않는다).
@@ -51,7 +54,7 @@ description: 도구를 Railway(앱)와 Supabase(PostgreSQL 데이터)에 연결�
 - `docs/RUNBOOK.md`에 주소, Railway 프로젝트·서비스 이름, Supabase 프로젝트 이름을 적는다(비밀값은 적지 않는다).
 - 동료에게는 주소와 접속 비밀번호를 따로 전하게 한다. 특정 사람만 쓰게 하려면 `.env.local`의 `TOOL_ALLOWED_EMAILS`에 이메일을 적고 `env-push`와 `deploy`를 다시 한다.
 - 입력한 이메일은 본인 확인이 아니다. 비밀번호를 아는 사람은 다른 이메일을 적을 수 있다. 사람마다 권한이 달라야 하면 개발팀과 상의한다.
-- 다음부터는 코드를 고친 뒤 4단계의 `deploy`만 다시 하면 된다.
+- 다음부터는 코드를 고친 뒤 `ax-save`와 4단계의 `deploy`만 다시 하면 된다. 표 구조를 바꿨다면 새 번호의 마이그레이션 파일이 배포할 때 DB에 함께 적용된다.
 
 ## 자주 막히는 곳
 | 증상 | 해결 |

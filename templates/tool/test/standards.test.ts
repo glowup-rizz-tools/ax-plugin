@@ -171,3 +171,18 @@ test('R10: DB 구조 위반을 막고, 주석·문자열 속 단어와 올바른
   }
   assert.match(run(SERVER_BASE, { 'db/migrations/Init.sql': 'SELECT 1;' }).out, /\[R10\].*파일 이름/);
 });
+
+test('R10: 논리 FK 는 관계 주석과 인덱스가 있어야 통과한다', () => {
+  const NOTE = '-- 관계: item.shop_id -> shop.id (논리 FK)\n-- 의미: 지금 있어야 하는 참조\n-- 삭제 정책: 막는다\n';
+  const TABLES = 'CREATE TABLE shop (id uuid PRIMARY KEY);\nCREATE TABLE item (id uuid PRIMARY KEY, shop_id uuid NOT NULL, amount numeric(10, 2), erp_product_id varchar(40));\n';
+  const INDEX = 'CREATE INDEX ix_item_shop_id ON item (shop_id);\n';
+  const check = (...files: string[]) => run(SERVER_BASE, Object.fromEntries(files.map((sql, i) => [`db/migrations/00${i + 1}_step.sql`, sql])));
+  for (const files of [[NOTE + TABLES + INDEX], [TABLES, NOTE + INDEX], [NOTE + TABLES.replace('numeric(10, 2)', 'numeric(10, 2), UNIQUE (shop_id, amount)')]]) {
+    const r = check(...files);
+    assert.equal(r.code, 0, r.out);
+  }
+  assert.match(check(TABLES + INDEX).out, /논리 FK 주석.*item\.shop_id/);
+  assert.match(check(NOTE.replace(/-- 삭제.*\n/, '') + TABLES + INDEX).out, /논리 FK 주석/);
+  assert.match(check(NOTE + TABLES).out, /인덱스가 없습니다.*item\.shop_id/);
+  assert.match(check('CREATE TABLE shop (id uuid PRIMARY KEY);\nCREATE TABLE item (id uuid PRIMARY KEY);\nALTER TABLE item ADD COLUMN shop_id uuid;').out, /item\.shop_id/);
+});
