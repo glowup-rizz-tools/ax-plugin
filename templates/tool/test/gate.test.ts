@@ -125,27 +125,36 @@ test('로그아웃하면 쿠키를 가지고 있어도 들어오지 못한다', 
   const t = await setup();
   try {
     const cookie = cookiesOf((await t.login()).back);
-    const out = await t.get('/auth/logout', { cookie }, { method: 'POST' });
+    const out = await t.get('/auth/logout', { cookie, referer: `${t.front.url}/creators?q=%ED%95%9C&p=2` }, { method: 'POST' });
     assert.equal(out.status, 303);
     assert.ok(out.headers.get('location')!.startsWith(`${t.idp.url}/logout?`));
     assert.equal((await t.get('/api/a', { cookie })).status, 401);
     // 돌아온 첫 화면과 새로 고침은 안내에 머물고, 다시 로그인을 눌러야 로그인으로 간다
     const left = cookiesOf(out);
-    for (const path of ['/', '/', '/x']) {
+    // 다시 로그인하면 보던 화면으로 간다. 다른 주소를 직접 열었으면 그 주소로 간다
+    for (const [path, next] of [['/', '/creators?q=%ED%95%9C&p=2'], ['/', '/creators?q=%ED%95%9C&p=2'], ['/x', '/x']] as const) {
       const r = await t.open(path, left);
       assert.equal(r.status, 200);
-      assert.match(await r.text(), /로그아웃했습니다.*href="\/auth\/login">다시 로그인/s);
+      assert.match(await r.text(), new RegExp(`로그아웃했습니다.*href="/auth/login\\?next=${encodeURIComponent(next).replaceAll('.', '\\.')}">다시 로그인`, 's'));
     }
     assert.equal((await t.get('/api/a', { cookie: left })).status, 401);
-    const again = await t.open('/auth/login', left);
+    const again = await t.open(`/auth/login?next=${encodeURIComponent('/creators?p=2')}`, left);
     assert.ok(again.headers.get('location')!.startsWith(`${t.idp.url}/auth?`));
     const q = new URL(again.headers.get('location')!).searchParams; t.sso.nonce = q.get('nonce')!;
     const back = await t.get(`/auth/callback?code=c1&state=${q.get('state')}`, { cookie: `${left}; ${cookiesOf(again)}` });
-    assert.equal(back.headers.get('location'), `${t.front.url}/`);
+    assert.equal(back.headers.get('location'), `${t.front.url}/creators?p=2`);
     assert.match(back.headers.getSetCookie().join('\n'), /ax_left=; .*Max-Age=0/); // 표시가 지워져 다음에는 바로 로그인으로 간다
     assert.equal((await t.open('/', cookiesOf(back))).status, 200);
     t.seen.length = 0; await t.get('/api/a', { cookie: `${cookiesOf(back)}; ax_left=1; theme=dark` });
     assert.equal(t.seen[0]!.cookie, 'theme=dark');
+    // 다른 사이트, 관문 주소, 깨진 값은 첫 화면으로 간다
+    for (const next of ['https://evil.example/x', '//evil.example/x', '/\\\\evil.example', 'javascript:alert(1)', '/auth/login', '/a\r\nset-cookie: x=1', '']) {
+      const s = await t.open(`/auth/login?next=${encodeURIComponent(next)}`);
+      const saved = JSON.parse(Buffer.from(cookiesOf(s).split('=')[1]!, 'base64url').toString('utf8')).next as string;
+      assert.equal(new URL(t.front.url + saved).origin, t.front.url);
+      assert.ok(['/', '/aset-cookie:%20x=1'].includes(saved), `${next} → ${saved}`);
+    }
+    for (const bad of ['%', '%2F%', '1', encodeURIComponent('//evil.example')]) assert.match(await (await t.open('/', `ax_left=${bad}`)).text(), /next=%2F"/);
     t.sso.down = true; // 로그인 서버가 멈춰도 로그아웃된다
     assert.equal((await t.get('/auth/logout', { cookie: cookiesOf(back) }, { method: 'POST' })).status, 303);
     assert.equal((await t.get('/api/a', { cookie: cookiesOf(back) })).status, 401);

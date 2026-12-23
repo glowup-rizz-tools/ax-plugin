@@ -8,7 +8,7 @@ POOLER = "postgresql://postgres.abcd:FIXTUREpw123@aws-0-ap-northeast-2.pooler.su
 FAKE = r'''#!%s
 import json, os, sys
 a = sys.argv[1:]; log = os.environ["FAKE_LOG"]; st = os.environ["FAKE_STATE"]
-if a[:1] == ["whoami"]: sys.exit(int(os.environ.get("FAKE_LOGGED_OUT", "0")))
+if a[:1] == ["whoami"]: print(os.environ.get("FAKE_WHOAMI", "{}")); sys.exit(int(os.environ.get("FAKE_LOGGED_OUT", "0")))
 if a[:2] == ["variable", "set"]:
     open(log, "a").write(json.dumps({"args": a, "stdin": sys.stdin.read()}) + "\n"); sys.exit(0)
 if a[:1] == ["list"]: print(json.dumps([{"id": "p1", "workspace": {"name": os.environ.get("FAKE_WORKSPACE", "developerrizz's Projects")}}])); sys.exit(0)
@@ -186,6 +186,27 @@ class T(unittest.TestCase):
         for i, sql in enumerate(("id uuid PRIMARY KEY", "id serial PRIMARY KEY", '"id" integer NOT NULL')): self.assertEqual(st("id%d" % i, {"s.sql": "CREATE TABLE a (%s);" % sql, "app.py": "x"})["schema"], ["DB ID: uuid·int → bigint 순번"])
 
     # ---- 저장소에 저장
+    def test_access(self):
+        gh = self.d / "bin" / "gh"
+        gh.write_text("""#!%s
+import os, sys
+if sys.argv[1:3] == ["auth", "status"]: sys.exit(int(os.environ.get("FAKE_GH_OUT", "0")))
+if sys.argv[2] != "user/memberships/orgs/Glowup-Rizz-Official": sys.exit(9)
+o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else 1)
+""" % sys.executable); gh.chmod(0o755)
+        spaces = lambda *n: json.dumps({"workspaces": [{"id": "1", "name": x} for x in n]}); mine = spaces("me", "developerrizz's Projects"); active = '{"state":"active"}'
+        def access(**e):
+            c, o = self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 3, o); return c, rows[0], rows[1], rows[2]
+        c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
+        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "수락"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[초대 필요]"),
+                            ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
+                            ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[초대 필요]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
+            got = access(**env); self.assertEqual(got[0], 1, env); self.assertIn(msg, got[i])
+        # 안내에 적힌 이름과 실제로 확인하는 이름이 같다
+        for name in ("ax-start", "ax-deploy"):
+            text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
+
     def test_save(self):
         gh, state, bare = self.d / "bin" / "gh", self.d / "repo.json", self.d / "remote.git"
         gh.write_text(r'''#!%s

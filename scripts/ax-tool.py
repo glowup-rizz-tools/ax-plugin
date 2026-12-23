@@ -9,6 +9,7 @@
   ax-tool.py deploy <폴더> --service <이름>          표준 점검 뒤 Railway 에 올리고 끝날 때까지 기다린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
   ax-tool.py save <폴더> [--message <설명>]          표준 점검과 비밀값 검사 뒤 회사 GitHub 비공개 저장소에 저장한다
+  ax-tool.py access                                  GitHub 와 Railway 에 로그인했는지, 회사 공간에 초대받았는지 본다(아무것도 바꾸지 않는다)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
@@ -598,6 +599,38 @@ def cmd_save(d, message):
     return 0
 
 
+# ---------- 초대 확인
+SUPABASE_ORG = "DevloperRizz"   # 화면에 나오는 철자 그대로다
+
+
+def github_access():
+    if not shutil.which("gh"): return "todo", "GitHub 명령 도구(gh)를 설치해야 합니다"
+    if run(["gh", "auth", "status", "--hostname", "github.com"])[0] != 0: return "todo", "로그인이 필요합니다(gh auth login --web)"
+    code, out = run(["gh", "api", "user/memberships/orgs/" + ORG])
+    m = load_text(out)
+    if code == 0 and m.get("state") == "active": return "ok", "초대받았습니다"
+    if code == 0 and m.get("state") == "pending": return "todo", "초대가 와 있습니다. https://github.com/orgs/%s/invitation 에서 수락하세요" % ORG
+    if str(m.get("status")) == "404": return "invite", "초대가 필요합니다"
+    return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
+
+
+def railway_access():
+    if not shutil.which("railway"): return "todo", "Railway 명령 도구를 설치해야 합니다"
+    code, out = run(["railway", "whoami", "--json"])
+    if code != 0: return "todo", "로그인이 필요합니다(railway login)"
+    spaces = load_text(out).get("workspaces")
+    if not isinstance(spaces, list): return "unknown", "확인하지 못했습니다. Railway 명령 도구를 업데이트한 뒤 다시 하세요"
+    return ("ok", "초대받았습니다") if any(isinstance(w, dict) and w.get("name") == WORKSPACE for w in spaces) else ("invite", "초대가 필요합니다")
+
+
+def cmd_access():
+    rows = [("GitHub 조직 " + ORG, *github_access()), ("Railway 작업 공간 " + WORKSPACE, *railway_access()),
+            ("Supabase 조직 " + SUPABASE_ORG, "browser", "명령으로 볼 수 없습니다. https://supabase.com/dashboard 의 조직 목록에서 확인하세요")]
+    mark = {"ok": "됨", "todo": "할 일", "invite": "초대 필요", "unknown": "확인 못 함", "browser": "화면에서 확인"}
+    for name, state, note in rows: print(" - [%s] %s: %s" % (mark[state], name, note))
+    return 0 if all(r[1] in ("ok", "browser") for r in rows) else 1
+
+
 # ---------- 첫 질문
 def cmd_answer(a):
     if a not in ("yes", "no"): die("yes 또는 no 로 적으세요")
@@ -664,6 +697,7 @@ def main(argv):
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
+    if c == "access" and not a: return cmd_access()
     if len(a) != 1: print(__doc__); return 2
     if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])

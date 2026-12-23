@@ -59,9 +59,17 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   setInterval(() => { for (const [id, s] of sessions) if (now() - s.usedAt > IDLE_MS) sessions.delete(id); }, 60_000).unref();
 
   const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}`;
+  // 이 도구 안의 화면 주소만 돌려준다. 다른 사이트나 관문 주소면 첫 화면.
+  const screen = (value) => {
+    try {
+      const u = new URL(value, base);
+      const path = u.pathname + u.search;
+      return u.origin === base && !u.pathname.startsWith('/auth/') && path.length <= 1000 ? path : '/';
+    } catch { return '/'; }
+  };
   const page = (res, status, message, headers = {}, link = { href: '/', label: '다시 시도' }) => {
     res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE, ...headers });
-    res.end(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>로그인</title><body style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.6"><p>${escapeHtml(message)}</p><p><a href="${link.href}">${link.label}</a></p></body></html>`);
+    res.end(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>로그인</title><body style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.6"><p>${escapeHtml(message)}</p><p><a href="${escapeHtml(link.href)}">${link.label}</a></p></body></html>`);
   };
 
   // 로그인 서버의 주소 목록. 한 번 받아 두고, 실패하면 다음 요청에서 다시 받는다.
@@ -142,12 +150,12 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     }
   }
 
-  async function logout(cookies, res) {
+  async function logout(req, cookies, res) {
     const s = sessions.get(cookies[SESSION]);
     sessions.delete(cookies[SESSION]);
     const end = safeUrl((await meta().catch(() => null))?.end_session_endpoint);
     const q = new URLSearchParams({ client_id: clientId, post_logout_redirect_uri: `${base}/`, ...(s?.idToken ? { id_token_hint: s.idToken } : {}) });
-    res.writeHead(303, { ...NO_STORE, location: end ? `${end.href}?${q}` : `${base}/`, 'set-cookie': [cookie(SESSION, '', 0), cookie(LEFT, '1')] });
+    res.writeHead(303, { ...NO_STORE, location: end ? `${end.href}?${q}` : `${base}/`, 'set-cookie': [cookie(SESSION, '', 0), cookie(LEFT, encodeURIComponent(screen(req.headers.referer ?? '/')))] }); // 보던 화면을 적어 둔다
     res.end();
   }
 
@@ -186,11 +194,15 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     const opening = req.method === 'GET' && (req.headers['sec-fetch-mode'] === 'navigate' || (req.headers.accept ?? '').includes('text/html'));
     try {
       if (path === '/auth/callback' && req.method === 'GET') return await finishLogin(new URL(base + req.url), cookies, res);
-      if (path === '/auth/logout' && req.method === 'POST') return await logout(cookies, res);
-      if (path === '/auth/login' && req.method === 'GET') return await startLogin('/', res);
+      if (path === '/auth/logout' && req.method === 'POST') return await logout(req, cookies, res);
+      if (path === '/auth/login' && req.method === 'GET') return await startLogin(screen(new URL(base + req.url).searchParams.get('next') ?? '/'), res);
       const user = await currentUser(cookies[SESSION]);
       if (user) return proxy(req, res, user);
-      if (opening && cookies[LEFT]) return page(res, 200, '로그아웃했습니다. 회사 로그인은 이 브라우저에 남아 있을 수 있습니다. 여러 사람이 쓰는 컴퓨터라면 회사 시스템에서도 로그아웃해 주세요.', {}, { href: '/auth/login', label: '다시 로그인' });
+      if (opening && cookies[LEFT]) {
+        let next = screen(base + req.url);
+        if (next === '/' && cookies[LEFT].startsWith('%2F')) try { next = screen(decodeURIComponent(cookies[LEFT])); } catch { /* 첫 화면으로 간다 */ }
+        return page(res, 200, '로그아웃했습니다. 회사 로그인은 이 브라우저에 남아 있을 수 있습니다. 여러 사람이 쓰는 컴퓨터라면 회사 시스템에서도 로그아웃해 주세요.', {}, { href: `/auth/login?next=${encodeURIComponent(next)}`, label: '다시 로그인' });
+      }
       if (opening) return await startLogin(req.url, res);
       return refuse(res, 401, '로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요');
     } catch (e) {
