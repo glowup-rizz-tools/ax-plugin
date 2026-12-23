@@ -1,4 +1,4 @@
-# 서버 전용 도구와 화면(Next.js) 도구가 같은 Dockerfile 을 쓴다(보호 파일: 직원이 올린 코드로 바꿀 수 없다).
+# 서버 전용 도구와 화면(Next.js) 도구가 같은 Dockerfile 을 쓴다(보호 파일: 고치지 않는다). Railway 가 이 파일로 빌드한다.
 # 빌드 단계에서 화면 도구이면 빌드하고, 실행에 필요한 것만 /out 에 모아 최종 이미지로 옮긴다.
 FROM node:22-alpine AS build
 WORKDIR /app

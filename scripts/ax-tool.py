@@ -1,0 +1,467 @@
+"""도구 만들기·점검·Railway 배포 도우미. 표준 라이브러리만 쓴다. 비밀값(주소·비밀번호)은 어떤 명령도 출력하지 않는다.
+  ax-tool.py find [폴더...]                          만들어 둔 도구로 보이는 폴더를 찾는다(기본: 지금 폴더)
+  ax-tool.py check <폴더> [--json] [--offline]       기술 스택, DB, Railway·Supabase 연결 상태를 점검한다(아무것도 바꾸지 않는다)
+  ax-tool.py create <이름> --owner <이메일> [--web]  표준 틀로 새 도구 폴더를 만든다(덮어쓰지 않는다)
+  ax-tool.py env-init <폴더>                         .env.local 을 준비한다(접속 비밀번호 자동 생성, DB 주소 칸은 비워 둔다)
+  ax-tool.py env-check <폴더>                        .env.local 이 채워졌는지, DB 주소 종류가 맞는지 본다
+  ax-tool.py env-push <폴더> --service <이름>        .env.local 의 값을 Railway 변수로 넣는다
+  ax-tool.py deploy <폴더> --service <이름>          표준 점검 뒤 Railway 에 올리고 끝날 때까지 기다린다
+  ax-tool.py verify <폴더> --url <https 주소>        열리는지, 비밀번호 없이는 막히는지 확인한다
+  ax-tool.py hook                                    (세션 시작 훅) 지금 폴더의 도구가 표준과 다르거나 미배포면 알린다
+"""
+import base64, hashlib, json, os, pathlib, re, secrets, shutil, stat, subprocess, sys, time
+import urllib.error, urllib.parse, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+HOME = pathlib.Path.home()
+RAILWAY_CONFIG = pathlib.Path(os.environ.get("AX_RAILWAY_CONFIG", str(HOME / ".railway" / "config.json")))
+NOTICE = pathlib.Path(os.environ.get("AX_NOTICE_FILE", str(HOME / ".ax" / "notice.json")))
+NOTICE_DAYS = 7
+MARKERS = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile", "app.py", "main.py", "go.mod", "pom.xml", "build.gradle",
+           "build.gradle.kts", "composer.json", "Gemfile", "appsscript.json", ".clasp.json", "index.html")
+SKIP = {"node_modules", "Library", "AppData", "Applications", "venv", "env", "dist", "build", "out", "target", "vendor", "__pycache__", "site-packages"}
+CODE = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".html", ".vue", ".svelte", ".php", ".rb", ".go", ".java", ".kt", ".gs"}
+ENV_SAMPLE = re.compile(r"(example|sample|template)$", re.I)
+LIVE = {"SUCCESS", "SLEEPING"}
+ENDED_BAD = {"FAILED", "CRASHED", "REMOVED", "SKIPPED"}
+
+
+def die(msg, code=1):
+    print("오류: " + msg, file=sys.stderr); sys.exit(code)
+
+
+def read(p, limit=400_000):
+    try:
+        with open(p, encoding="utf-8", errors="ignore") as f: return f.read(limit)
+    except OSError: return ""
+
+
+def load_json(p):
+    try: return json.loads(read(p, 5_000_000))
+    except ValueError: return {}
+
+
+def run(args, cwd=None, inp=None, timeout=60):
+    """(종료 코드, 표준 출력). 명령이 없거나 시간이 지나면 (None, "")."""
+    exe = shutil.which(args[0])
+    if not exe: return None, ""
+    try:
+        r = subprocess.run([exe] + args[1:], cwd=cwd, input=inp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired): return None, ""
+
+
+def folder(arg):
+    d = pathlib.Path(arg).expanduser().resolve()
+    if not d.is_dir(): die("폴더가 없습니다: %s" % arg)
+    return d
+
+
+# ---------- 찾기
+def is_tool_dir(d):
+    return any((d / m).is_file() for m in MARKERS)
+
+
+def find(roots, depth=4):
+    found = []
+    def walk(d, n):
+        if is_tool_dir(d): found.append(d); return
+        if n == 0: return
+        try: kids = sorted(x for x in d.iterdir() if x.is_dir() and not x.is_symlink())
+        except OSError: return
+        for k in kids:
+            if k.name.startswith(".") or k.name in SKIP: continue
+            walk(k, n - 1)
+    for r in roots: walk(r, depth)
+    return found
+
+
+# ---------- 환경 변수 파일
+def parse_env(text):
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
+        if not m: continue
+        v = m.group(2)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
+        out[m.group(1)] = v
+    return out
+
+
+def db_kind(url):
+    """DB 주소의 종류만 돌려준다(주소 자체는 밖으로 내보내지 않는다)."""
+    try:
+        u = urllib.parse.urlsplit(url); host = (u.hostname or "").lower(); port = u.port or 5432
+    except ValueError: return "invalid"
+    if u.scheme not in ("postgres", "postgresql"): return "not-postgres"
+    if re.search(r"\[?YOUR[-_ ]?PASSWORD\]?", url, re.I) or not u.password: return "no-password"
+    if host.endswith(".pooler.supabase.com"): return "supabase-session" if port == 5432 else "supabase-transaction"
+    if host.endswith(".supabase.co"): return "supabase-direct"
+    if host in ("localhost", "127.0.0.1"): return "local"
+    return "other-postgres"
+
+
+def supabase_hint(values):
+    """환경 변수 값들에서 Supabase 사용 여부를 본다. 반환: DB 연결 종류 또는 'api' 또는 None"""
+    kinds = [db_kind(v) for v in values if re.match(r"postgres(ql)?://", v)]
+    for k in kinds:
+        if k.startswith("supabase"): return k
+    return "api" if any(re.match(r"https://[a-z0-9]+\.supabase\.co", v) for v in values) else None
+
+
+def env_files(d):
+    return [p for p in sorted(d.glob(".env*")) if p.is_file() and not ENV_SAMPLE.search(p.name)]
+
+
+# ---------- Railway
+def railway_link(d):
+    projects = load_json(RAILWAY_CONFIG).get("projects") or {}
+    best = None
+    for k, v in projects.items():
+        try: p = pathlib.Path(k).resolve()
+        except OSError: continue
+        if (p == d or p in d.parents) and p != HOME and (best is None or len(p.parts) > len(best[0].parts)): best = (p, v)
+    return best
+
+
+def railway_state(d, offline):
+    r = {"linked": False, "deployed": None, "status": None, "project": None, "domains": [], "open_to_anyone": None, "supabase": None, "note": ""}
+    link = railway_link(d)
+    if link: r["linked"] = True; r["project"] = link[1].get("name")
+    if offline: return r
+    if not shutil.which("railway"): r["note"] = "Railway 명령 도구가 없어 배포 여부를 직접 확인하지 못했습니다"; return r
+    if run(["railway", "whoami"])[0] != 0: r["note"] = "Railway 로그인이 필요해 배포 여부를 직접 확인하지 못했습니다"; return r
+    if not link: r["deployed"] = False; r["note"] = "이 폴더는 Railway 와 연결돼 있지 않습니다(다른 컴퓨터나 GitHub 로 배포했을 수 있으니 직원에게 묻기)"; return r
+    rows = deployments(d)
+    if rows is None: r["note"] = "Railway 서비스가 정해지지 않았거나 조회하지 못했습니다"; return r
+    r["status"] = rows[0]["status"] if rows else None
+    r["deployed"] = any(x["status"] in LIVE for x in rows)
+    out = run(["railway", "domain", "list", "--json"], cwd=d)[1]
+    r["domains"] = sorted(set(re.findall(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.up\.railway\.app", out)))
+    vals = [v for v in load_vars(d).values() if isinstance(v, str)]
+    r["supabase"] = supabase_hint(vals)
+    if r["deployed"] and r["domains"]: r["open_to_anyone"] = http_status("https://%s/" % r["domains"][0]) == 200
+    return r
+
+
+def svc(service): return ["-s", service] if service else []
+
+
+def deployments(d, service=None):
+    code, out = run(["railway", "deployment", "list", "--json", "--limit", "10"] + svc(service), cwd=d)
+    if code != 0: return None
+    try: rows = json.loads(out)
+    except ValueError: return None
+    return [{"id": x.get("id"), "status": x.get("status")} for x in rows] if isinstance(rows, list) else None
+
+
+def load_vars(d):
+    code, out = run(["railway", "variable", "list", "--json"], cwd=d)
+    try: v = json.loads(out) if code == 0 else {}
+    except ValueError: v = {}
+    return v if isinstance(v, dict) else {}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None      # 비밀번호가 다른 주소로 따라가지 않게 한다
+
+
+def http_status(url, auth=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "ax-tool"})
+    if auth: req.add_header("Authorization", "Basic " + base64.b64encode(("%s:%s" % auth).encode()).decode())
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as r: return r.status
+    except urllib.error.HTTPError as e: return e.code
+    except (urllib.error.URLError, OSError, ValueError): return None
+
+
+# ---------- 기술 스택
+def scan_code(d, max_files=400):
+    text, exts, n = [], {}, 0
+    for base, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP]
+        for f in files:
+            e = os.path.splitext(f)[1].lower()
+            if e in CODE:
+                exts[e] = exts.get(e, 0) + 1; n += 1
+                if n <= max_files: text.append(read(os.path.join(base, f), 60_000))
+    return "\n".join(text), exts
+
+
+DB_SIGNS = [
+    ("SQLite", r"better-sqlite3|\bsqlite3\b|node:sqlite|sqlite://"), ("MySQL", r"\bmysql2?\b['\"/:]|pymysql|mysqlclient|mysql://"),
+    ("MongoDB", r"\bmongoose\b|['\"]mongodb['\"]|pymongo|mongodb(\+srv)?://"), ("Firebase", r"firebase(-admin)?/|firebase_admin|['\"]firebase['\"]"),
+    ("구글 시트", r"SpreadsheetApp|spreadsheets\.values|\bgspread\b"), ("엑셀·CSV 파일", r"\bopenpyxl\b|\.to_csv\(|\.to_excel\("),
+    ("브라우저 저장소(localStorage)", r"localStorage\.setItem|indexedDB\.open"),
+]
+
+
+def stack_state(d):
+    pkg = load_json(d / "package.json"); deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+    text, exts = scan_code(d)
+    pyreq = read(d / "requirements.txt") + read(d / "pyproject.toml")
+    hay = text + "\n" + "\n".join("'%s'" % k for k in deps) + "\n" + pyreq
+    ts = "typescript" in deps or (d / "tsconfig.json").exists()
+    if (d / "appsscript.json").exists() or (d / ".clasp.json").exists(): lang = "Google Apps Script"
+    elif pkg: lang = "TypeScript" if ts else "JavaScript"
+    elif exts.get(".py") or pyreq.strip(): lang = "Python"
+    elif exts.get(".html"): lang = "HTML 파일"
+    else: lang = next((n for e, n in ((".php", "PHP"), (".rb", "Ruby"), (".go", "Go"), (".kt", "Kotlin"), (".java", "Java")) if exts.get(e)), "알 수 없음")
+    web = next((n for k, n in (("next", "Next.js"), ("nuxt", "Nuxt"), ("@sveltejs/kit", "SvelteKit"), ("svelte", "Svelte"), ("vue", "Vue"), ("react-scripts", "Create React App"),
+                               ("vite", "Vite"), ("react-dom", "React"), ("express", "Express"), ("fastify", "Fastify")) if k in deps), None)
+    if not web and lang == "Python":
+        web = next((n for k, n in (("streamlit", "Streamlit"), ("django", "Django"), ("flask", "Flask"), ("fastapi", "FastAPI"), ("gradio", "Gradio")) if re.search(r"\b%s\b" % k, hay, re.I)), None)
+    stores = [n for n, p in DB_SIGNS if re.search(p, hay)]
+    if "pg" in deps or re.search(r"psycopg|asyncpg|['\"]postgres['\"]", hay): stores.insert(0, "PostgreSQL")
+    if "@supabase/supabase-js" in deps or re.search(r"\bfrom supabase\b|supabase\.createClient", hay): stores.insert(0, "Supabase API")
+
+    convert, adjust = [], []
+    if lang != "TypeScript": convert.append("언어: %s → TypeScript(Node.js 22 이상)" % lang)
+    if web and web not in ("Next.js",) and lang in ("TypeScript", "JavaScript"): convert.append("화면·서버 틀: %s → %s" % (web, "표준 서버 틀" if web in ("Express", "Fastify") else "Next.js"))
+    for s in stores:
+        if s not in ("PostgreSQL", "Supabase API"): convert.append("저장 방식: %s → PostgreSQL(Supabase)" % s)
+    if "Supabase API" in stores: adjust.append("화면이나 코드에서 Supabase 를 직접 부름 → 서버의 저장소 계층에서 PostgreSQL 로 접속")
+    gate = read(d / "platform" / "gate.mjs")
+    if "TOOL_PASSWORD" not in gate: adjust.append("접속 잠금이 %s" % ("옛 AX 서버용입니다 → 새 잠금으로 교체" if "AX_ALB_ARN" in gate else "없습니다 → 비밀번호 잠금 추가"))
+    if lang == "TypeScript":
+        code, out = run_checker(d)
+        if code not in (0, None): adjust.append("표준 점검 위반 %d건" % len(re.findall(r"^ - \[R", out, re.M)))
+    level = "convert" if convert else "adjust" if adjust else "ok"
+    return {"level": level, "language": lang, "framework": web, "stores": stores, "convert": convert, "adjust": adjust}
+
+
+def run_checker(d):
+    exe = shutil.which("node")
+    if not exe: return None, ""
+    try:
+        r = subprocess.run([exe, str(ROOT / "templates" / "tool" / "scripts" / "check-standards.mjs"), str(d)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired): return None, ""
+
+
+def other_hosts(d):
+    marks = (("Vercel", ("vercel.json", ".vercel")), ("Netlify", ("netlify.toml", ".netlify")), ("Fly.io", ("fly.toml",)), ("Render", ("render.yaml",)), ("Firebase Hosting", ("firebase.json",)))
+    return [n for n, fs in marks if any((d / f).exists() for f in fs)]
+
+
+def inspect(d, offline=False):
+    vals = [v for p in env_files(d) for v in parse_env(read(p)).values()]
+    rail = railway_state(d, offline)
+    local = supabase_hint(vals)
+    project = (d / "supabase" / "config.toml").exists() or (d / "supabase" / ".temp" / "project-ref").exists()
+    tracked = [x for x in run(["git", "ls-files", "--", ".env*"], cwd=d)[1].splitlines() if x and not ENV_SAMPLE.search(x)]
+    return {"path": str(d), "name": d.name, "stack": stack_state(d), "railway": rail,
+            "supabase": {"deployed_app_uses": rail.pop("supabase"), "local_env": local, "project_folder": project},
+            "other_hosts": other_hosts(d), "secret_files_in_git": tracked}
+
+
+def cmd_check(d, as_json, offline):
+    r = inspect(d, offline)
+    if as_json: print(json.dumps(r, ensure_ascii=False, indent=2)); return 0
+    s, rw, sb = r["stack"], r["railway"], r["supabase"]
+    yn = lambda v: {True: "예", False: "아니오", None: "확인 못 함"}[v]
+    print("[도구] %s" % r["name"])
+    print("[기술] %s%s / 저장: %s" % (s["language"], " + " + s["framework"] if s["framework"] else "", ", ".join(s["stores"]) or "찾지 못함"))
+    print("[표준] " + {"ok": "맞음", "adjust": "일부 고쳐야 함", "convert": "전환 필요"}[s["level"]])
+    for x in s["convert"] + s["adjust"]: print("  - " + x)
+    print("[Railway] 폴더 연결: %s / 배포됨: %s%s" % (yn(rw["linked"]), yn(rw["deployed"]), " (최근 상태 %s)" % rw["status"] if rw["status"] else ""))
+    for x in rw["domains"]: print("  - 주소: https://" + x)
+    if rw["note"]: print("  - " + rw["note"])
+    if rw["open_to_anyone"]: print("  - 주의: 비밀번호 없이 누구나 열 수 있습니다")
+    names = {"supabase-session": "연결됨", "supabase-transaction": "연결됨(6543 주소라 바꿔야 함)", "supabase-direct": "연결됨(Direct 주소라 바꿔야 함)", "api": "API 로만 사용"}
+    print("[Supabase] 배포된 앱: %s / 이 컴퓨터 설정: %s" % (names.get(sb["deployed_app_uses"], "확인되지 않음"), names.get(sb["local_env"], "없음")))
+    if r["other_hosts"]: print("[다른 배포 흔적] " + ", ".join(r["other_hosts"]))
+    if r["secret_files_in_git"]: print("[주의] 비밀 설정 파일이 저장소에 올라가 있습니다: " + ", ".join(r["secret_files_in_git"]))
+    return 0
+
+
+# ---------- 만들기
+def cmd_create(name, owner, web):
+    if not re.fullmatch(r"ax-[a-z0-9-]{2,40}", name): die("이름은 'ax-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: %s" % name)
+    if not owner or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner): die("담당자 이메일이 필요합니다(--owner 이메일)")
+    dest = pathlib.Path.cwd() / name
+    if dest.exists(): die("이미 같은 이름의 폴더가 있어 그대로 둡니다: ./%s" % name)
+    shutil.copytree(ROOT / "templates" / ("web" if web else "tool"), dest, ignore=shutil.ignore_patterns("node_modules", ".next", ".env.local"))
+    for p in dest.rglob("*"):
+        if not p.is_file(): continue
+        try:
+            with open(p, encoding="utf-8", newline="") as f: s = f.read()
+        except (UnicodeDecodeError, OSError): continue
+        n = s.replace("__TOOL_ID__", name).replace("__OWNER__", owner.lower())
+        if n != s:
+            with open(p, "w", encoding="utf-8", newline="") as f: f.write(n)   # Windows 에서 줄바꿈이 바뀌지 않게
+    print("도구 폴더를 만들었습니다: ./%s (%s)" % (name, "화면 있음" if web else "화면 없음"))
+    print("다음: ax-tool.json 의 purpose(하는 일)와 dept(부서)를 채우고, 폴더 안에서 npm ci 를 실행하세요.")
+    return 0
+
+
+# ---------- 배포 준비
+def env_local(d): return d / ".env.local"
+
+
+def cmd_env_init(d):
+    p = env_local(d)
+    ignored = any(re.fullmatch(r"\.env(\*|\.\*|\.local|\*\.local|\.\*\.local)", l.strip()) for l in read(d / ".gitignore").splitlines())
+    if not ignored:
+        with open(d / ".gitignore", "a", encoding="utf-8", newline="") as f: f.write("\n.env*\n!.env.example\n")
+        print(".gitignore 에 비밀 설정 파일을 올리지 않는 줄을 추가했습니다")
+    cur = parse_env(read(p)); tool = load_json(d / "ax-tool.json").get("tool_id") or d.name
+    add = []
+    if not cur.get("TOOL_ID"): add.append("TOOL_ID=" + tool)
+    if not cur.get("TOOL_PASSWORD"): add.append("# 접속 비밀번호(자동 생성). 함께 쓸 동료에게만 알려 주세요\nTOOL_PASSWORD=" + secrets.token_urlsafe(18))
+    if "DATABASE_URL" not in cur: add.append("# Supabase > Connect > Session pooler 주소를 = 뒤에 붙여 넣으세요. [YOUR-PASSWORD] 자리에는 DB 비밀번호를 넣습니다\nDATABASE_URL=")
+    if add:
+        old = read(p)
+        # 처음부터 본인만 읽을 수 있게 만든다
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", newline="") as f: f.write(("\n" if old and not old.endswith("\n") else "") + "\n".join(add) + "\n")
+    try: os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError: pass
+    print("준비했습니다: %s" % p)
+    return cmd_env_check(d)
+
+
+KIND_MSG = {
+    "supabase-session": None, "local": "이 컴퓨터의 DB 주소입니다. 배포하려면 Supabase 의 Session pooler 주소가 필요합니다",
+    "supabase-transaction": "Transaction pooler(6543) 주소입니다. Session pooler(5432) 주소로 바꾸세요",
+    "supabase-direct": "Direct 주소입니다. Railway 에서 연결되지 않을 수 있으니 Session pooler 주소로 바꾸세요",
+    "no-password": "[YOUR-PASSWORD] 자리에 DB 비밀번호가 들어가지 않았습니다", "not-postgres": "PostgreSQL 주소가 아닙니다(postgresql:// 로 시작해야 합니다)",
+    "invalid": "주소 형식이 올바르지 않습니다. 비밀번호에 @ # / ? 같은 문자가 있으면 바꿔 적어야 합니다", "other-postgres": "Supabase 주소가 아닙니다",
+}
+
+
+def env_problems(d):
+    e = parse_env(read(env_local(d))); bad = []
+    if len(e.get("TOOL_PASSWORD", "")) < 16: bad.append("TOOL_PASSWORD 가 없거나 16자보다 짧습니다(env-init 이 만들어 줍니다)")
+    url = e.get("DATABASE_URL", "")
+    if not url: bad.append("DATABASE_URL 이 비어 있습니다")
+    elif KIND_MSG[db_kind(url)]: bad.append("DATABASE_URL: " + KIND_MSG[db_kind(url)])
+    return e, bad
+
+
+def cmd_env_check(d):
+    _, bad = env_problems(d)
+    for x in bad: print(" - " + x)
+    print("채울 것이 남았습니다" if bad else "설정이 모두 채워졌습니다")
+    return 1 if bad else 0
+
+
+def need_railway():
+    if not shutil.which("railway"): die("Railway 명령 도구가 없습니다")
+    if run(["railway", "whoami"])[0] != 0: die("Railway 로그인이 필요합니다(railway login)")
+
+
+def cmd_env_push(d, service):
+    e, bad = env_problems(d)
+    if bad: die("먼저 채워 주세요:\n - " + "\n - ".join(bad))
+    need_railway()
+    e["PORT"] = "3000"; e["TOOL_ID"] = load_json(d / "ax-tool.json").get("tool_id") or e.get("TOOL_ID") or d.name
+    for k, v in sorted(e.items()):
+        if not v or k == "NODE_ENV" or k.startswith("RAILWAY_"): continue
+        # 값은 명령줄이 아니라 표준 입력으로 넘긴다(프로세스 목록·기록에 남지 않게)
+        if run(["railway", "variable", "set", k, "--stdin", "--skip-deploys"] + svc(service), cwd=d, inp=v)[0] != 0: die("Railway 변수를 넣지 못했습니다: %s" % k)
+        print(" - 넣음: " + k)
+    return 0
+
+
+def cmd_deploy(d, service, timeout=900):
+    if "TOOL_PASSWORD" not in read(d / "platform" / "gate.mjs"): die("접속 잠금(platform/gate.mjs)이 없어 올리지 않습니다. 누구나 열 수 있는 주소가 됩니다. 먼저 ax-convert 로 전환하세요")
+    if "platform/gate.mjs" not in read(d / "Dockerfile"): die("Dockerfile 이 접속 잠금을 거치지 않습니다. 표준 틀의 Dockerfile 을 쓰세요")
+    code, out = run_checker(d)
+    if code is None: die("Node.js 22 이상이 필요합니다")
+    if code != 0: die("표준 점검을 통과하지 못했습니다\n" + out)
+    need_railway()
+    before = {x["id"] for x in (deployments(d, service) or [])}
+    if run(["railway", "up", "--detach"] + svc(service), cwd=d, timeout=300)[0] != 0: die("Railway 에 올리지 못했습니다. railway status 로 프로젝트와 서비스를 확인하세요")
+    print("올렸습니다. 빌드를 기다립니다(보통 몇 분)", flush=True)
+    end = time.time() + timeout; last = None
+    while time.time() < end:
+        new = [x for x in (deployments(d, service) or []) if x["id"] not in before]
+        st = new[0]["status"] if new else None
+        if st != last: print(" - 상태: %s" % st, flush=True); last = st
+        if st in LIVE: print("배포 완료"); return 0
+        if st in ENDED_BAD: die("배포가 실패했습니다(%s). railway logs --build 와 railway logs 를 확인하세요" % st)
+        time.sleep(float(os.environ.get("AX_POLL_SECONDS", "8")))
+    die("시간 안에 끝나지 않았습니다. railway deployment list 로 확인하세요")
+
+
+def cmd_verify(d, url):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost"): die("https 주소만 확인합니다")
+    base = "%s://%s" % (u.scheme, u.netloc); e = parse_env(read(env_local(d)))
+    allowed = [x.strip() for x in e.get("TOOL_ALLOWED_EMAILS", "").split(",") if x.strip()]
+    who = allowed[0] if allowed else load_json(d / "ax-tool.json").get("owner") or "check@example.com"
+    health, anon, full = http_status(base + "/healthz"), http_status(base + "/"), http_status(base + "/", (who, e.get("TOOL_PASSWORD", "")))
+    ok = [health == 200, anon == 401, full is not None and 200 <= full < 400]
+    for good, text, got in zip(ok, ("앱이 켜져 있음", "비밀번호 없이는 막힘", "비밀번호로 열림"), (health, anon, full)):
+        print(" - %s: %s (응답 %s)" % (text, "확인" if good else "실패", got if got is not None else "없음"))
+    if anon == 200: print("주의: 비밀번호 없이 누구나 열 수 있습니다. railway domain delete 로 주소를 바로 내리세요")
+    return 0 if all(ok) else 1
+
+
+# ---------- 세션 시작 알림(인터넷을 쓰지 않고, 파일도 도구 폴더에는 쓰지 않는다)
+def cmd_hook():
+    try: cwd = json.loads(sys.stdin.read() or "{}").get("cwd") or os.getcwd()
+    except ValueError: cwd = os.getcwd()
+    d = pathlib.Path(cwd).resolve()
+    if d == HOME or not d.is_dir() or not is_tool_dir(d) or (d / ".claude-plugin").exists(): return 0
+    ours = (d / "ax-tool.json").exists()
+    # 원격 저장소가 있는 개발팀 프로젝트에는 끼어들지 않는다
+    if not ours and run(["git", "remote"], cwd=d, timeout=5)[1].strip(): return 0
+    s = stack_state(d); link = railway_link(d)
+    if s["level"] == "ok" and link: return 0
+    lines = s["convert"] + s["adjust"] + ([] if link else ["이 컴퓨터에서 Railway 에 연결된 기록이 없음"])
+    key, sig = str(d), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+    seen = load_json(NOTICE); prev = seen.get(key) or {}
+    if prev.get("sig") == sig and time.time() - prev.get("at", 0) < NOTICE_DAYS * 86400: return 0
+    seen[key] = {"sig": sig, "at": int(time.time())}
+    try: NOTICE.parent.mkdir(parents=True, exist_ok=True); NOTICE.write_text(json.dumps(seen), encoding="utf-8")
+    except OSError: pass
+    print("[AX 도구 점검] 지금 폴더의 도구(%s)가 회사 표준과 다르거나 아직 연결되지 않았습니다:" % d.name)
+    for x in lines: print("- " + x)
+    print("첫 답변에서 사용자의 요청에 먼저 답한 뒤, 이 내용을 쉬운 말로 한 번 알리고 ax-start 스킬로 점검·전환·연결을 이어서 할지 물어보세요.")
+    return 0
+
+
+def opt(args, name, default=None):
+    if name not in args: return default
+    i = args.index(name)
+    if i + 1 >= len(args): die("%s 뒤에 값이 필요합니다" % name)
+    v = args[i + 1]; del args[i:i + 2]; return v
+
+
+def flag(args, name):
+    if name in args: args.remove(name); return True
+    return False
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"): print(__doc__); return 0
+    c, a = argv[0], argv[1:]
+    if c == "hook":
+        try: return cmd_hook()
+        except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
+    owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url")
+    web, as_json, offline = flag(a, "--web"), flag(a, "--json"), flag(a, "--offline")
+    if c == "find":
+        found = find([folder(x) for x in a] or [pathlib.Path.cwd()])
+        for d in found: print(d)
+        if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
+        return 0
+    if len(a) != 1: print(__doc__); return 2
+    if c == "create": return cmd_create(a[0], owner, web)
+    d = folder(a[0])
+    if c == "check": return cmd_check(d, as_json, offline)
+    if c == "env-init": return cmd_env_init(d)
+    if c == "env-check": return cmd_env_check(d)
+    if c in ("env-push", "deploy"):
+        if not service: die("--service <Railway 서비스 이름>이 필요합니다")
+        return cmd_env_push(d, service) if c == "env-push" else cmd_deploy(d, service)
+    if c == "verify":
+        if not url: die("--url <https 주소>가 필요합니다")
+        return cmd_verify(d, url)
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

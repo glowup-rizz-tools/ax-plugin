@@ -19,7 +19,7 @@
 |---|---|---|
 | ui | `src/ui` | HTTP 입출력(요청 검증, 응답 모양) |
 | services | `src/services` | 업무 규칙 |
-| repositories | `src/repositories` | 데이터 접근(DB, S3, 회사 데이터 API) |
+| repositories | `src/repositories` | 데이터 접근(DB) |
 | adapters | `src/adapters` | 외부 서비스 호출 |
 | domain | `src/domain` | 타입과 순수 규칙 |
 | 조립 | `src/app.ts` | 서버 계층을 연결(요청 때 한 번 만든다) |
@@ -28,8 +28,8 @@
 ## 절대 규칙
 - 화면 코드는 위 층을 가져오지 않고, 같은 층의 다른 조각을 가져오지 않으며, 조각 안쪽 파일을 직접 가져오지 않는다.
 - `fetch`는 `api/` 구역에서만. 화면에서 읽는 환경 변수는 `NEXT_PUBLIC_`뿐이고 `src/shared/config`에서만 읽는다.
-- DB·S3·외부 SDK는 repositories/adapters에서만. `process.env`(서버)는 `src/config.ts`에서만.
-- 사용자 데이터는 **요청한 사용자의 토큰**으로 회사 데이터 API를 통해 읽는다(제작자 권한이나 공용 계정 금지).
+- DB·외부 SDK는 repositories/adapters에서만. `process.env`(서버)는 `src/config.ts`에서만.
+- 화면에서 Supabase를 직접 부르지 않고 서버의 저장소 계층을 거친다. 표 구조는 표준 5(점검 R10)를 따른다.
 
 ## 데이터·외부 연결 (이 도구에 맞게 채우기)
 - 다루는 데이터: (ax-tool.json `data_classes`와 같게)

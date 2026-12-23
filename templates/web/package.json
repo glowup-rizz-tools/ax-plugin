@@ -11,6 +11,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/check-standards.mjs",
+    "db:check": "node --env-file-if-exists=.env.local scripts/check-db.mjs",
     "test": "node --import tsx --test test/*.test.ts test/*.test.tsx"
   },
   "dependencies": {

@@ -10,10 +10,11 @@ test('pg repository issues the expected SQL', async () => {
   const db = { query: async (t: string, p?: unknown[]) => { calls.push([t, p]); return { rows: t.startsWith('INSERT') ? [{ id: '7', name: 'x' }] : [{ id: '1', name: 'a' }] }; } };
   let readyCount = 0;
   const repo = createPgProductRepository(db, async () => { readyCount++; });
-  assert.deepEqual(await repo.list(), [{ id: 1, name: 'a' }]);
-  assert.deepEqual(await repo.add('x'), { id: 7, name: 'x' });
-  assert.match(calls[0]![0], /FROM products/);
-  assert.deepEqual(calls[1]![1], ['x']);
+  assert.deepEqual(await repo.list(), [{ id: '1', name: 'a' }]);
+  assert.deepEqual(await repo.add('x'), { id: '7', name: 'x' });
+  assert.match(calls[0]![0], /FROM product /);
+  assert.match(String(calls[1]![1]![0]), /^[0-9a-f-]{36}$/);
+  assert.equal(calls[1]![1]![1], 'x');
   assert.equal(readyCount, 2);
 });
 

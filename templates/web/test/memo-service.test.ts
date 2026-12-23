@@ -7,7 +7,8 @@ test('메모를 추가하면 목록에 보인다', async () => {
   const service = createMemoService(createInMemoryMemoRepository());
   assert.deepEqual(await service.listMemos(), []);
   const created = await service.addMemo('  첫 메모  ');
-  assert.deepEqual(created, { id: 1, text: '첫 메모' });
+  assert.equal(created.text, '첫 메모');
+  assert.match(created.id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(await service.listMemos(), [created]);
 });
 

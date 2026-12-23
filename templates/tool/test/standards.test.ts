@@ -65,7 +65,7 @@ function expectFail(change: Record<string, string | null>, pattern: RegExp, rule
   assert.match(r.out, pattern);
 }
 
-test('서버 전용 도구는 R9 를 건너뛰고 R1~R8 로 통과한다', () => {
+test('서버 전용 도구는 R9 를 건너뛰고 통과한다', () => {
   const r = run(SERVER_BASE);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /R1~R8/);
@@ -84,10 +84,10 @@ test('Dockerfile 의 다단계 빌드(AS 이름)는 허용하고, latest 는 막
   assert.match(r.out, /\[R5\]/);
 });
 
-test('올바른 구조의 화면 도구는 R1~R9 로 통과한다', () => {
+test('올바른 구조의 화면 도구는 R1~R10 으로 통과한다', () => {
   const r = run(SCREEN_BASE);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /R1~R9/);
+  assert.match(r.out, /R1~R8, R9, R10/);
 });
 
 test('R9: 아래 층이 위 층을 가져오면 실패한다(별칭과 상대 경로 모두)', () => {
@@ -150,4 +150,24 @@ test('R9: 주석 속 fetch·환경 변수 언급과 테스트 파일은 무시�
     'src/entities/memo/ui/MemoList.test.tsx': "import { HomePage } from '@/views/home';\nexport const t = HomePage;\n",
   });
   assert.equal(ok.code, 0, ok.out);
+});
+
+test('R10: DB 구조 위반을 막고, 주석·문자열 속 단어와 올바른 SQL 은 통과한다', () => {
+  const sql = (body: string) => ({ 'db/migrations/001_init.sql': body });
+  const ok = run(SERVER_BASE, sql("-- team REFERENCES 는 주석\nCREATE TABLE memo (id uuid PRIMARY KEY, amount bigint, note varchar(20) DEFAULT 'serial', created_at timestamptz, updated_at timestamp with time zone);\n"));
+  assert.equal(ok.code, 0, ok.out);
+  for (const [body, pattern] of [
+    ['CREATE TABLE a (b_id uuid REFERENCES b(id));', /외래 키/],
+    ['CREATE TABLE a (id bigserial PRIMARY KEY);', /순번/],
+    ['CREATE TABLE a (id bigint GENERATED ALWAYS AS IDENTITY);', /순번/],
+    ['CREATE TABLE a (at timestamp);', /timestamptz/],
+    ['CREATE TABLE a (price double precision);', /근사값/],
+    ["CREATE TYPE s AS ENUM ('a');", /ENUM/],
+  ] as [string, RegExp][]) {
+    const r = run(SERVER_BASE, sql(body));
+    assert.equal(r.code, 1, body);
+    assert.match(r.out, /\[R10\]/);
+    assert.match(r.out, pattern);
+  }
+  assert.match(run(SERVER_BASE, { 'db/migrations/Init.sql': 'SELECT 1;' }).out, /\[R10\].*파일 이름/);
 });

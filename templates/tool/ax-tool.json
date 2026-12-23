@@ -1,7 +1,7 @@
 {
   "tool_id": "__TOOL_ID__",
   "owner": "__OWNER__",
-  "dept": "dev",
+  "dept": "TODO: 부서 이름",
   "purpose": "TODO: 이 도구가 하는 일을 한 줄로 적으세요",
   "data_classes": [],
   "external_connections": [],

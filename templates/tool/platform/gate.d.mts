@@ -2,8 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface GateOptions {
   env?: Record<string, string | undefined>;
-  fetchPem?: (region: string, kid: string) => Promise<string | null>;
-  now?: () => number;
+  failDelayMs?: number;
   upstream?: { host: string; port: number };
 }
 

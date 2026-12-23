@@ -43,7 +43,7 @@ test('add then list keeps the data (memory repository)', async () => {
     const post = await fetch(`${base}/api/products`, { method: 'POST', body: JSON.stringify({ name: '샘플' }) });
     assert.equal(post.status, 201);
     const r = await fetch(`${base}/api/products`);
-    assert.deepEqual(await r.json(), { rows: [{ id: 1, name: '샘플' }] });
+    assert.deepEqual(await r.json(), { rows: [await post.json()] });
   });
 });
 

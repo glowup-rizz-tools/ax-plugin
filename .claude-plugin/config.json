@@ -1,7 +1,0 @@
-{
-  "api_url": "https://api.rizz-ax.com",
-  "region": "ap-northeast-2",
-  "client_id": "7s3mpsa3q1v2oige7g97hh4lcu",
-  "login_domain": "https://ax-test-693593232867.auth.ap-northeast-2.amazoncognito.com",
-  "identity_provider": "rizz-sso"
-}

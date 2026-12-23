@@ -13,7 +13,7 @@ test('첫 화면에 제목과 입력창이 보인다', () => {
 });
 
 test('메모 목록은 받은 메모를 그린다', () => {
-  const html = renderToString(<MemoList memos={[{ id: 1, text: '회의 준비' }, { id: 2, text: '자료 정리' }]} />);
+  const html = renderToString(<MemoList memos={[{ id: 'a', text: '회의 준비' }, { id: 'b', text: '자료 정리' }]} />);
   assert.match(html, /회의 준비/);
   assert.match(html, /자료 정리/);
 });

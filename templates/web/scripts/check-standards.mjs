@@ -1,5 +1,5 @@
-// 개발팀 표준 점검: 인계 가능한 구조·기술 스택·계층 경계를 자동으로 확인한다. 위반이 있으면 종료 코드 1(CI 실패 → 배포 안 됨).
-// 규칙 문서: ax-plugin 저장소 standards/ (01 기술 스택, 02 계층 경계, 03 인계 가능 구조, 04 화면 구조)
+// 개발팀 표준 점검: 인계 가능한 구조·기술 스택·계층 경계를 자동으로 확인한다. 위반이 있으면 종료 코드 1(고친 뒤 배포한다).
+// 규칙 문서: ax-plugin 저장소 standards/ (01 기술 스택, 02 계층 경계, 03 인계 가능 구조, 04 화면 구조, 05 DB 구조)
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -200,6 +200,24 @@ function checkScreen() {
 }
 if (isScreen) checkScreen();
 
+// R10 DB 구조: 표준 5(standards/05-database.md) 중 SQL 에서 바로 찾을 수 있는 규칙만 본다.
+const migDir = path.join(root, 'db', 'migrations');
+if (exists('db/migrations')) {
+  const RULES = [
+    [/\bREFERENCES\b|\bFOREIGN\s+KEY\b/gi, '물리 외래 키를 만들지 않습니다(논리 FK). 관계의 의미와 삭제 정책을 주석으로 적고 인덱스를 두세요'],
+    [/\b(?:small|big)?serial\b|\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b|\bAUTO_INCREMENT\b/gi, '순번 ID를 쓰지 않습니다. uuid 를 쓰세요'],
+    [/\btimestamp\b(?!\s*(?:\(\d\)\s*)?with\s+time\s+zone)/gi, '시간대 없는 timestamp 를 쓰지 않습니다. timestamptz 를 쓰세요'],
+    [/\bdouble\s+precision\b|\bfloat[48]?\b|\breal\b|\bmoney\b/gi, '금액·수량에 근사값 타입을 쓰지 않습니다. bigint 나 numeric 을 쓰세요'],
+    [/\bAS\s+ENUM\b/gi, 'DB 전용 ENUM 을 쓰지 않습니다. varchar 와 CHECK 를 쓰세요'],
+  ];
+  for (const f of fs.readdirSync(migDir).filter((x) => x.endsWith('.sql')).sort()) {
+    // 주석과 문자열 안의 단어는 보지 않는다(줄 번호는 유지)
+    const sql = fs.readFileSync(path.join(migDir, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'/g, (m) => m.replace(/[^\n]/g, ' '));
+    if (!/^\d{3}_[a-z0-9_]+\.sql$/.test(f)) bad('R10', '파일 이름은 NNN_설명.sql(영문 소문자·숫자·밑줄)이어야 합니다', `db/migrations/${f}`);
+    for (const [re, msg] of RULES) for (const m of sql.matchAll(re)) bad('R10', msg, `db/migrations/${f}:${sql.slice(0, m.index).split('\n').length}`);
+  }
+}
+
 // R7 테스트
 const testDir = path.join(root, 'test');
 if (!fs.existsSync(testDir) || walk(testDir).filter((f) => /\.test\.(ts|js|mjs)$/.test(f)).length === 0) bad('R7', '테스트 파일(test/*.test.ts)이 한 개 이상 필요합니다');
@@ -211,4 +229,4 @@ if (violations.length) {
   console.error(`표준 위반 ${violations.length}건:\n` + violations.map((v) => ' - ' + v).join('\n'));
   process.exit(1);
 }
-console.log(`표준 점검 통과(R1~R${isScreen ? 9 : 8})`);
+console.log(`표준 점검 통과(R1~R8${isScreen ? ', R9' : ''}, R10)`);
