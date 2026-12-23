@@ -4,6 +4,7 @@
   ax-tool.py create <이름> --owner <이메일>  표준 틀로 새 도구 폴더를 만든다(덮어쓰지 않는다)
   ax-tool.py env-init <폴더>                         .env.local 을 준비한다(로그인 서버와 DB 주소 칸은 비워 둔다)
   ax-tool.py env-check <폴더>                        .env.local 이 채워졌는지, DB 주소 종류가 맞는지 본다
+  ax-tool.py env-encode <폴더> [--keep-brackets]     DB 비밀번호에 든 기호를 주소에 쓸 수 있게 바꾼다(@ → %40). 여러 번 실행해도 같다
   ax-tool.py env-push <폴더> --service <이름>        .env.local 의 값을 Railway 변수로 넣는다
   ax-tool.py deploy <폴더> --service <이름>          표준 점검 뒤 Railway 에 올리고 끝날 때까지 기다린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
@@ -20,7 +21,8 @@ RAILWAY_CONFIG = pathlib.Path(os.environ.get("AX_RAILWAY_CONFIG", str(HOME / ".r
 NOTICE = pathlib.Path(os.environ.get("AX_NOTICE_FILE", str(HOME / ".ax" / "notice.json")))
 NOTICE_DAYS = 7
 START = pathlib.Path(os.environ.get("AX_START_FILE", str(HOME / ".ax" / "start.json")))
-ORG = os.environ.get("AX_GITHUB_ORG", "glowup-rizz-tools")
+WORKSPACE = os.environ.get("AX_RAILWAY_WORKSPACE", "developerrizz's Projects")   # 도구를 올리는 Railway 작업 공간. 다른 곳에는 올리지 않는다
+ORG = os.environ.get("AX_GITHUB_ORG", "Glowup-Rizz-Official")   # 도구 소스를 저장하는 조직(플러그인 저장소의 조직과 다르다)
 MARKERS = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile", "app.py", "main.py", "go.mod", "pom.xml", "build.gradle",
            "build.gradle.kts", "composer.json", "Gemfile", "appsscript.json", ".clasp.json", "index.html")
 SKIP = {"node_modules", "Library", "AppData", "Applications", "venv", "env", "dist", "build", "out", "target", "vendor", "__pycache__", "site-packages"}
@@ -101,13 +103,29 @@ def parse_env(text):
     return out
 
 
+# 비밀번호에 @ : / 가 있어도 찾도록, 앞은 첫 번째 ':' 까지, 뒤는 마지막 '@서버주소' 부터로 본다
+DB_URL = re.compile(r"(postgres(?:ql)?://[^:/@\s]+:)(.*)(@[A-Za-z0-9.-]+(?::\d+)?/[\w-]+(?:\?[^@]*)?)")
+PLACEHOLDER = re.compile(r"\[?YOUR[-_ ]?(DATABASE[-_ ]?)?PASSWORD\]?", re.I)
+URL_SAFE = re.compile(r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})*")
+
+
+def db_encode(url):
+    """비밀번호 부분만 주소용 표기(@ → %40)로 바꾼 주소. 이미 바꿨거나 나눌 수 없으면 그대로 돌려준다."""
+    m = DB_URL.fullmatch(url)
+    if not m or URL_SAFE.fullmatch(m.group(2)): return url
+    return m.group(1) + urllib.parse.quote(m.group(2), safe="") + m.group(3)
+
+
 def db_kind(url):
     """DB 주소의 종류만 돌려준다(주소 자체는 밖으로 내보내지 않는다)."""
+    if PLACEHOLDER.search(url): return "no-password"
+    url = db_encode(url)
     try:
         u = urllib.parse.urlsplit(url); host = (u.hostname or "").lower(); port = u.port or 5432
     except ValueError: return "invalid"
     if u.scheme not in ("postgres", "postgresql"): return "not-postgres"
-    if re.search(r"\[?YOUR[-_ ]?PASSWORD\]?", url, re.I) or not u.password: return "no-password"
+    if not u.password: return "no-password"
+    if not DB_URL.fullmatch(url): return "invalid"
     if host.endswith(".pooler.supabase.com"): return "supabase-session" if port == 5432 else "supabase-transaction"
     if host.endswith(".supabase.co"): return "supabase-direct"
     if host in ("localhost", "127.0.0.1"): return "local"
@@ -374,7 +392,7 @@ def cmd_env_init(d):
     add = []
     if not cur.get("TOOL_ID"): add.append("TOOL_ID=" + tool)
     if "LOGIN_ISSUER" not in cur: add.append("# 회사 로그인 서버 주소. 개발팀이 도구를 등록하고 알려 줍니다(비밀값 아님)\nLOGIN_ISSUER=")
-    if "DATABASE_URL" not in cur: add.append("# Supabase > Connect > Session pooler 주소를 = 뒤에 붙여 넣으세요. [YOUR-PASSWORD] 자리에는 DB 비밀번호를 넣습니다\nDATABASE_URL=")
+    if "DATABASE_URL" not in cur: add.append("# Supabase > Connect > Session pooler 주소를 = 뒤에 붙여 넣으세요. [YOUR-DATABASE-PASSWORD] 자리에는 대괄호까지 지우고 DB 비밀번호를 넣습니다\nDATABASE_URL=")
     if add:
         old = read(p)
         # 처음부터 본인만 읽을 수 있게 만든다
@@ -390,8 +408,8 @@ KIND_MSG = {
     "supabase-session": None, "local": "이 컴퓨터의 DB 주소입니다. 배포하려면 Supabase 의 Session pooler 주소가 필요합니다",
     "supabase-transaction": "Transaction pooler(6543) 주소입니다. Session pooler(5432) 주소로 바꾸세요",
     "supabase-direct": "Direct 주소입니다. Railway 에서 연결되지 않을 수 있으니 Session pooler 주소로 바꾸세요",
-    "no-password": "[YOUR-PASSWORD] 자리에 DB 비밀번호가 들어가지 않았습니다", "not-postgres": "PostgreSQL 주소가 아닙니다(postgresql:// 로 시작해야 합니다)",
-    "invalid": "주소 형식이 올바르지 않습니다. 비밀번호에 @ # / ? 같은 문자가 있으면 바꿔 적어야 합니다", "other-postgres": "Supabase 주소가 아닙니다",
+    "no-password": "비밀번호 자리([YOUR-DATABASE-PASSWORD])에 DB 비밀번호가 들어가지 않았습니다", "not-postgres": "PostgreSQL 주소가 아닙니다(postgresql:// 로 시작해야 합니다)",
+    "invalid": "주소의 일부가 빠졌거나 두 번 들어간 것 같습니다. Session pooler 주소를 다시 복사해 넣으세요", "other-postgres": "Supabase 주소가 아닙니다",
 }
 
 
@@ -403,7 +421,30 @@ def env_problems(d):
     url = e.get("DATABASE_URL", "")
     if not url: bad.append("DATABASE_URL 이 비어 있습니다")
     elif KIND_MSG[db_kind(url)]: bad.append("DATABASE_URL: " + KIND_MSG[db_kind(url)])
+    elif db_encode(url) != url: bad.append("DATABASE_URL: 비밀번호에 기호가 있습니다. env-encode 로 주소에 맞게 바꾸세요")
     return e, bad
+
+
+def cmd_env_encode(d, keep):
+    """DATABASE_URL 의 비밀번호 부분만 주소용 표기로 바꾼다. 확실하지 않으면 파일을 바꾸지 않는다. 값은 출력하지 않는다."""
+    p = env_local(d)
+    try:
+        with open(p, encoding="utf-8", newline="") as f: text = f.read()
+    except (OSError, UnicodeDecodeError): die("설정 파일을 읽지 못했습니다. 먼저 env-init 을 실행하세요")
+    rows = list(re.finditer(r"^([ \t]*(?:export[ \t]+)?DATABASE_URL[ \t]*=)([^\r\n]*)", text, re.M))
+    if len(rows) != 1: die("설정 파일에 DATABASE_URL 줄이 하나만 있어야 합니다(지금 %d개)" % len(rows))
+    m = rows[0]; url = parse_env(m.group(0)).get("DATABASE_URL", "")
+    if not url: die("바꾸지 않았습니다. DATABASE_URL 이 비어 있습니다")
+    kind = db_kind(url); part = DB_URL.fullmatch(url)
+    if kind in ("no-password", "not-postgres", "invalid") or not part or "://" in part.group(2): die("바꾸지 않았습니다. " + (KIND_MSG[kind] or KIND_MSG["invalid"]))
+    pw = part.group(2)
+    if pw[0] == "[" and pw[-1] == "]" and not keep: die("바꾸지 않았습니다. 비밀번호가 대괄호로 싸여 있습니다. 안내 글자의 대괄호가 남은 것이면 지우고, 정말 비밀번호의 일부면 --keep-brackets 를 붙여 다시 하세요")
+    new = db_encode(url)
+    if new == url: print("바꿀 기호가 없습니다(이미 바꿨거나 글자와 숫자만 있음)"); return 0
+    try:
+        with open(p, "r+", encoding="utf-8", newline="") as f: f.write(text[:m.start(2)] + new + text[m.end(2):]); f.truncate()
+    except OSError: die("설정 파일에 쓰지 못했습니다")
+    print("비밀번호의 기호를 주소에 맞게 바꿨습니다. 실제 DB 비밀번호는 그대로입니다"); return 0
 
 
 def cmd_env_check(d):
@@ -413,15 +454,24 @@ def cmd_env_check(d):
     return 1 if bad else 0
 
 
-def need_railway():
+def need_railway(d):
     if not shutil.which("railway"): die("Railway 명령 도구가 없습니다")
     if run(["railway", "whoami"])[0] != 0: die("Railway 로그인이 필요합니다(railway login)")
+    link = railway_link(d); pid = link and link[1].get("project")
+    if not pid: die("이 폴더가 Railway 프로젝트와 연결돼 있지 않습니다. 회사 작업 공간(%s)에 프로젝트를 만들거나 연결하세요" % WORKSPACE)
+    code, out = run(["railway", "list", "--json"], cwd=d)
+    try: rows = json.loads(out) if code == 0 else None
+    except ValueError: rows = None
+    if not isinstance(rows, list): die("프로젝트가 어느 작업 공간에 있는지 확인하지 못해 멈췄습니다. 잠시 뒤 다시 하세요")
+    # 확인되지 않으면 올리지 않는다
+    if not any(x.get("id") == pid and (x.get("workspace") or {}).get("name") == WORKSPACE for x in rows):
+        die("회사 작업 공간(%s)의 프로젝트가 아니어서 멈췄습니다. 다른 작업 공간에는 올리지 않습니다" % WORKSPACE)
 
 
 def cmd_env_push(d, service):
     e, bad = env_problems(d)
     if bad: die("먼저 채워 주세요:\n - " + "\n - ".join(bad))
-    need_railway()
+    need_railway(d)
     e["PORT"] = "3000"; e["TOOL_ID"] = load_json(d / "ax-tool.json").get("tool_id") or e.get("TOOL_ID") or d.name
     for k, v in sorted(e.items()):
         if not v or k == "NODE_ENV" or k.startswith("RAILWAY_"): continue
@@ -437,7 +487,7 @@ def cmd_deploy(d, service, timeout=900):
     code, out = run_checker(d)
     if code is None: die("Node.js 22 이상이 필요합니다")
     if code != 0: die("표준 점검을 통과하지 못했습니다\n" + out)
-    need_railway()
+    need_railway(d)
     before = {x["id"] for x in (deployments(d, service) or [])}
     if run(["railway", "up", "--detach"] + svc(service), cwd=d, timeout=300)[0] != 0: die("Railway 에 올리지 못했습니다. railway status 로 프로젝트와 서비스를 확인하세요")
     print("올렸습니다. 빌드를 기다립니다(보통 몇 분)", flush=True)
@@ -608,7 +658,7 @@ def main(argv):
         try: return cmd_hook()
         except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
     owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); message = opt(a, "--message")
-    as_json, offline = flag(a, "--json"), flag(a, "--offline")
+    as_json, offline, keep = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets")
     if c == "find":
         found = find([folder(x) for x in a] or [pathlib.Path.cwd()])
         for d in found: print(d)
@@ -622,6 +672,7 @@ def main(argv):
     if c == "check": return cmd_check(d, as_json, offline)
     if c == "env-init": return cmd_env_init(d)
     if c == "env-check": return cmd_env_check(d)
+    if c == "env-encode": return cmd_env_encode(d, keep)
     if c in ("env-push", "deploy"):
         if not service: die("--service <Railway 서비스 이름>이 필요합니다")
         return cmd_env_push(d, service) if c == "env-push" else cmd_deploy(d, service)

@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, unittest
+import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, unittest, urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -11,6 +11,7 @@ a = sys.argv[1:]; log = os.environ["FAKE_LOG"]; st = os.environ["FAKE_STATE"]
 if a[:1] == ["whoami"]: sys.exit(int(os.environ.get("FAKE_LOGGED_OUT", "0")))
 if a[:2] == ["variable", "set"]:
     open(log, "a").write(json.dumps({"args": a, "stdin": sys.stdin.read()}) + "\n"); sys.exit(0)
+if a[:1] == ["list"]: print(json.dumps([{"id": "p1", "workspace": {"name": os.environ.get("FAKE_WORKSPACE", "developerrizz's Projects")}}])); sys.exit(0)
 if a[:2] == ["variable", "list"]: print(os.environ.get("FAKE_VARS", "{}")); sys.exit(0)
 if a[:2] == ["deployment", "list"]:
     rows = json.load(open(st)); print(json.dumps(rows))
@@ -50,7 +51,7 @@ class T(unittest.TestCase):
         t = json.loads(j.read_text(encoding="utf-8")); t["purpose"] = "가격 비교"; t["dept"] = "영업"; j.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
         return p
 
-    def link(self, p): (self.d / "rw.json").write_text(json.dumps({"projects": {str(p): {"name": "demo", "service": "s"}}}))
+    def link(self, p): (self.d / "rw.json").write_text(json.dumps({"projects": {str(p): {"name": "demo", "project": "p1", "service": "s"}}}))
 
     def check(self, p, *a, **env):
         c, o = self.run_tool("check", p, "--json", *a, **env); self.assertEqual(c, 0, o); return json.loads(o)
@@ -109,18 +110,40 @@ class T(unittest.TestCase):
         base = base.replace("LOGIN_ISSUER=", "LOGIN_ISSUER=https://sso.example/realms/x")
         fill = lambda url: f.write_text(base.replace("DATABASE_URL=", "DATABASE_URL=" + url))
         for url, msg in ((POOLER % 6543, "6543"), ("postgresql://postgres:FIXTUREpw@db.abcd.supabase.co:5432/postgres", "Direct"),
-                         ("postgresql://postgres.a:[YOUR-PASSWORD]@aws-0-x.pooler.supabase.com:5432/postgres", "YOUR-PASSWORD"), ("mysql://a:FIXTUREpw@h/d", "PostgreSQL")):
+                         ("postgresql://postgres.a:[YOUR-PASSWORD]@aws-0-x.pooler.supabase.com:5432/postgres", "비밀번호 자리"), ("mysql://a:FIXTUREpw@h/d", "PostgreSQL")):
             fill(url); c, o = self.run_tool("env-check", p); self.assertEqual(c, 1, url); self.assertIn(msg, o)
             self.assertEqual(self.run_tool("env-push", p, "--service", "s")[0], 1)
         self.assertFalse((self.d / "log").exists())
-        fill(POOLER % 5432); self.assertEqual(self.run_tool("env-check", p)[0], 0)
+        self.link(p); fill(POOLER % 5432); self.assertEqual(self.run_tool("env-check", p)[0], 0)
         c, o = self.run_tool("env-push", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertNotIn("FIXTUREpw", o)
         rows = [json.loads(l) for l in (self.d / "log").read_text().splitlines()]; got = {r["args"][2]: r["stdin"] for r in rows}
         self.assertEqual(got["DATABASE_URL"], POOLER % 5432); self.assertEqual(got["LOGIN_ISSUER"], "https://sso.example/realms/x"); self.assertEqual(got["PORT"], "3000"); self.assertEqual(got["TOOL_ID"], "ax-demo-tool")
         self.assertNotIn("FIXTUREpw", json.dumps([r["args"] for r in rows]))
 
+    def test_env_encode(self):
+        p = self.created(); f = p / ".env.local"; self.run_tool("env-init", p)
+        head, tail = (POOLER % 5432).split("FIXTUREpw123"); base = f.read_bytes().decode("utf-8").replace("LOGIN_ISSUER=", "LOGIN_ISSUER=https://sso.example/realms/x")
+        fill = lambda url: f.write_bytes((base.replace("DATABASE_URL=", "DATABASE_URL=" + url) + "OTHER=a@b\r\n").encode("utf-8"))
+        def value():
+            text = f.read_bytes().decode("utf-8"); self.assertTrue(text.endswith("OTHER=a@b\r\n"))      # 다른 줄과 줄바꿈은 그대로다
+            return next(l for l in text.splitlines() if l.startswith("DATABASE_URL="))[13:]
+        for pw in ("FIXTUREpw@1", "FIXTUREpw:/?#[]", "@x.com:1/FIXTUREpw", "FIXTUREpw 1$&=+", "100%FIXTUREpw", "FIXTUREpw가!*'\"", "a%40@FIXTUREpw", "FIXTUREpw]"):
+            fill(head + pw + tail); self.assertIn("env-encode", self.run_tool("env-check", p)[1], pw)
+            c, o = self.run_tool("env-encode", p); self.assertEqual(c, 0, o); got = value()
+            u = urllib.parse.urlsplit(got); self.assertEqual((urllib.parse.unquote(u.password), u.hostname, u.port), (pw, "aws-0-ap-northeast-2.pooler.supabase.com", 5432))
+            self.assertEqual(self.run_tool("env-check", p)[0], 0); self.assertEqual(self.run_tool("env-encode", p)[0], 0); self.assertEqual(value(), got)      # 두 번 해도 같다
+        fill('"' + head + "FIXTUREpw@1" + tail + '"'); self.assertEqual(self.run_tool("env-encode", p)[0], 0); self.assertEqual(value(), head + "FIXTUREpw%401" + tail)
+        for url, msg in (("", "비어"), (head + "[YOUR-DATABASE-PASSWORD]" + tail, "비밀번호 자리"), (head + "[YOUR-PASSWORD]" + tail, "비밀번호 자리"), (head + "[FIXTUREpw]" + tail, "대괄호"),
+                         (head + "FIXTUREpw@1", "주소의 일부"), ((POOLER % 5432) * 2, "두 번"), ("mysql://a:FIXTUREpw@h/d", "PostgreSQL")):
+            fill(url); before = f.read_bytes(); c, o = self.run_tool("env-encode", p); self.assertEqual(c, 1, msg); self.assertIn(msg, o); self.assertEqual(f.read_bytes(), before)
+        fill(head + "[FIXTUREpw]" + tail); self.assertEqual(self.run_tool("env-encode", p, "--keep-brackets")[0], 0); self.assertIn("%5BFIXTUREpw%5D", value())
+        if os.name != "nt": self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+
     def test_deploy(self):
         p = self.created()
+        c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1); self.assertIn("연결돼 있지", o); self.link(p)
+        c, o = self.run_tool("deploy", p, "--service", "s", FAKE_WORKSPACE="someone's Projects"); self.assertEqual(c, 1); self.assertIn("다른 작업 공간", o)
+        self.assertEqual((self.d / "state.json").read_text(), "[]")      # 거부하면 아무것도 올리지 않는다
         c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o)
         (self.d / "state.json").write_text('[{"id":"old","status":"SUCCESS"}]')
         c, o = self.run_tool("deploy", p, "--service", "s", FAKE_END="FAILED"); self.assertEqual(c, 1); self.assertIn("배포가 실패", o)
@@ -180,6 +203,7 @@ if a[:2] == ["repo", "create"]:
 sys.exit(0)
 ''' % (sys.executable, str(state), str(bare))); gh.chmod(0o755)
         cfg = self.d / "gitconfig"; cfg.write_text('[url "%s"]\n\tinsteadOf = https://github.com/test-org/ax-demo-tool.git\n' % bare)
+        self.assertIn("`Glowup-Rizz-Official`", (ROOT / "skills/ax-save/SKILL.md").read_text(encoding="utf-8")); self.assertIn('"AX_GITHUB_ORG", "Glowup-Rizz-Official"', (ROOT / "scripts/ax-tool.py").read_text(encoding="utf-8"))  # 안내와 실제 저장 위치가 같다
         self.env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1", AX_GITHUB_ORG="test-org")
         g = lambda d, *a: subprocess.run(["git", *a], cwd=d, env=self.env, capture_output=True, text=True).stdout
         save = lambda *a, **e: self.run_tool("save", p, *a, **e)
