@@ -4,6 +4,7 @@
 // - 클라이언트 이름 = TOOL_ID. 입장 권한 = 토큰의 resource_access["<TOOL_ID>-api"].roles 에 있는 "access". 없으면 403이다.
 // - 토큰이 끝날 때마다(보통 5분) 다시 받아 권한을 새로 확인한다. 퇴사나 권한 회수가 그때 반영된다.
 // - 토큰은 이 프로세스의 메모리에만 둔다. 브라우저에는 뜻 없는 무작위 값만 쿠키로 준다. 재시작하면 다시 로그인으로 보낸다(서버 한 대 기준).
+// - 로그아웃하면 다시 로그인을 누를 때까지 안내 화면에 머문다. 바로 로그인을 시작하면 회사 로그인이 남아 있을 때 곧장 다시 들어오기 때문이다.
 // - LOGIN_ISSUER 나 도구 주소가 없으면 닫힌 채로 503이다(안전한 쪽).
 // - 앱에는 확인한 회사 이메일을 x-ax-user 헤더로 알린다.
 // 의존성 없음(Node 22 표준 모듈만).
@@ -49,6 +50,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   const secure = Boolean(base?.startsWith('https:'));
   const SESSION = secure ? '__Host-ax_session' : 'ax_session';
   const LOGIN = secure ? '__Host-ax_login' : 'ax_login';
+  const LEFT = secure ? '__Host-ax_left' : 'ax_left'; // 스스로 로그아웃했다는 표시. 다시 로그인하면 지운다
   const redirectUri = `${base}/auth/callback`;
   const sessions = new Map(); // 쿠키 값 → { sub, email, idToken, refreshToken, expiresAt, usedAt, renewing }
   let ready = false;
@@ -57,9 +59,9 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   setInterval(() => { for (const [id, s] of sessions) if (now() - s.usedAt > IDLE_MS) sessions.delete(id); }, 60_000).unref();
 
   const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}`;
-  const page = (res, status, message, headers = {}) => {
+  const page = (res, status, message, headers = {}, link = { href: '/', label: '다시 시도' }) => {
     res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE, ...headers });
-    res.end(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>로그인</title><body style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.6"><p>${escapeHtml(message)}</p><p><a href="/">다시 시도</a></p></body></html>`);
+    res.end(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>로그인</title><body style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.6"><p>${escapeHtml(message)}</p><p><a href="${link.href}">${link.label}</a></p></body></html>`);
   };
 
   // 로그인 서버의 주소 목록. 한 번 받아 두고, 실패하면 다음 요청에서 다시 받는다.
@@ -103,9 +105,9 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     return s.email;
   }
 
-  async function startLogin(req, res) {
+  async function startLogin(path, res) {
     const m = await meta();
-    const next = req.url.length <= 1000 ? req.url : '/';
+    const next = path.length <= 1000 ? path : '/';
     const login = { state: random(), nonce: random(), verifier: random(), next };
     const q = new URLSearchParams({
       client_id: clientId, response_type: 'code', scope: 'openid', redirect_uri: redirectUri, state: login.state, nonce: login.nonce,
@@ -131,7 +133,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
       const id = random();
       sessions.set(id, { ...user, usedAt: now(), renewing: null });
       const next = typeof login.next === 'string' && login.next.startsWith('/') ? login.next : '/';
-      res.writeHead(303, { ...NO_STORE, location: base + next, 'set-cookie': [clear, cookie(SESSION, id)] }); // 앞에 base 를 붙여 다른 사이트로 나가지 않게 한다
+      res.writeHead(303, { ...NO_STORE, location: base + next, 'set-cookie': [clear, cookie(LEFT, '', 0), cookie(SESSION, id)] }); // 앞에 base 를 붙여 다른 사이트로 나가지 않게 한다
       res.end();
     } catch (e) {
       if (e instanceof NoAccess) return page(res, 403, `${e.message} 계정은 이 도구를 쓸 권한이 없습니다. 도구 담당자에게 요청하세요.`, { 'set-cookie': clear });
@@ -145,7 +147,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     sessions.delete(cookies[SESSION]);
     const end = safeUrl((await meta().catch(() => null))?.end_session_endpoint);
     const q = new URLSearchParams({ client_id: clientId, post_logout_redirect_uri: `${base}/`, ...(s?.idToken ? { id_token_hint: s.idToken } : {}) });
-    res.writeHead(303, { ...NO_STORE, location: end ? `${end.href}?${q}` : `${base}/`, 'set-cookie': cookie(SESSION, '', 0) });
+    res.writeHead(303, { ...NO_STORE, location: end ? `${end.href}?${q}` : `${base}/`, 'set-cookie': [cookie(SESSION, '', 0), cookie(LEFT, '1')] });
     res.end();
   }
 
@@ -155,7 +157,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
       const name = k.toLowerCase();
       if (name === 'authorization' || name === 'x-ax-user') continue; // 방문자가 지어낸 신원은 앱에 넘기지 않는다
       if (name === 'cookie') { // 로그인 쿠키는 앱에 넘기지 않는다
-        const rest = String(v).split(';').map((c) => c.trim()).filter((c) => c && !c.startsWith(`${SESSION}=`) && !c.startsWith(`${LOGIN}=`));
+        const rest = String(v).split(';').map((c) => c.trim()).filter((c) => c && ![SESSION, LOGIN, LEFT].includes(c.split('=')[0]));
         if (rest.length) headers[k] = rest.join('; ');
         continue;
       }
@@ -185,9 +187,11 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     try {
       if (path === '/auth/callback' && req.method === 'GET') return await finishLogin(new URL(base + req.url), cookies, res);
       if (path === '/auth/logout' && req.method === 'POST') return await logout(cookies, res);
+      if (path === '/auth/login' && req.method === 'GET') return await startLogin('/', res);
       const user = await currentUser(cookies[SESSION]);
       if (user) return proxy(req, res, user);
-      if (opening) return await startLogin(req, res);
+      if (opening && cookies[LEFT]) return page(res, 200, '로그아웃했습니다. 회사 로그인은 이 브라우저에 남아 있을 수 있습니다. 여러 사람이 쓰는 컴퓨터라면 회사 시스템에서도 로그아웃해 주세요.', {}, { href: '/auth/login', label: '다시 로그인' });
+      if (opening) return await startLogin(req.url, res);
       return refuse(res, 401, '로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요');
     } catch (e) {
       console.error('[로그인]', e instanceof Error ? e.message : '알 수 없는 오류'); // 토큰과 코드는 남기지 않는다

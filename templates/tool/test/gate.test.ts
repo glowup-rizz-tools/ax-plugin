@@ -129,6 +129,26 @@ test('로그아웃하면 쿠키를 가지고 있어도 들어오지 못한다', 
     assert.equal(out.status, 303);
     assert.ok(out.headers.get('location')!.startsWith(`${t.idp.url}/logout?`));
     assert.equal((await t.get('/api/a', { cookie })).status, 401);
+    // 돌아온 첫 화면과 새로 고침은 안내에 머물고, 다시 로그인을 눌러야 로그인으로 간다
+    const left = cookiesOf(out);
+    for (const path of ['/', '/', '/x']) {
+      const r = await t.open(path, left);
+      assert.equal(r.status, 200);
+      assert.match(await r.text(), /로그아웃했습니다.*href="\/auth\/login">다시 로그인/s);
+    }
+    assert.equal((await t.get('/api/a', { cookie: left })).status, 401);
+    const again = await t.open('/auth/login', left);
+    assert.ok(again.headers.get('location')!.startsWith(`${t.idp.url}/auth?`));
+    const q = new URL(again.headers.get('location')!).searchParams; t.sso.nonce = q.get('nonce')!;
+    const back = await t.get(`/auth/callback?code=c1&state=${q.get('state')}`, { cookie: `${left}; ${cookiesOf(again)}` });
+    assert.equal(back.headers.get('location'), `${t.front.url}/`);
+    assert.match(back.headers.getSetCookie().join('\n'), /ax_left=; .*Max-Age=0/); // 표시가 지워져 다음에는 바로 로그인으로 간다
+    assert.equal((await t.open('/', cookiesOf(back))).status, 200);
+    t.seen.length = 0; await t.get('/api/a', { cookie: `${cookiesOf(back)}; ax_left=1; theme=dark` });
+    assert.equal(t.seen[0]!.cookie, 'theme=dark');
+    t.sso.down = true; // 로그인 서버가 멈춰도 로그아웃된다
+    assert.equal((await t.get('/auth/logout', { cookie: cookiesOf(back) }, { method: 'POST' })).status, 303);
+    assert.equal((await t.get('/api/a', { cookie: cookiesOf(back) })).status, 401);
   } finally { t.close(); }
 });
 
