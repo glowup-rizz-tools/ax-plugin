@@ -4,165 +4,182 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { createGate } from '../platform/gate.mjs';
 
-const ARN = 'arn:aws:elasticloadbalancing:ap-northeast-2:111122223333:loadbalancer/app/ax-tools/abc';
-const KP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const OTHER = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const PEM = KP.publicKey.export({ type: 'spki', format: 'pem' }).toString();
-const NOW = 1_800_000_000_000;
+const listen = async (handler: http.RequestListener) => {
+  const server = http.createServer(handler).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => { server.closeAllConnections(); server.close(); } };
+};
+const jwt = (o: object) => `x.${Buffer.from(JSON.stringify(o)).toString('base64url')}.x`;
+const cookiesOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(';')[0]!).filter((c) => !c.endsWith('=')).join('; ');
 
-// ALB 형식 흉내: 헤더·본문은 표준 base64(패딩 포함), 서명은 base64url(패딩 포함), 서명은 r||s
-function jwt(claims: Record<string, unknown>, opts: { key?: crypto.KeyObject; signer?: string } = {}) {
-  const header = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256', kid: 'kid-1', signer: opts.signer ?? ARN })).toString('base64');
-  const body = Buffer.from(JSON.stringify(claims)).toString('base64');
-  const sig = crypto.sign('SHA256', Buffer.from(`${header}.${body}`), { key: opts.key ?? KP.privateKey, dsaEncoding: 'ieee-p1363' });
-  const padded = sig.toString('base64url') + '='.repeat((4 - (sig.toString('base64url').length % 4)) % 4);
-  return `${header}.${body}.${padded}`;
-}
-
-async function setup(env: Record<string, string>, ready = true) {
+// 가짜 로그인 서버와 앱을 띄우고 그 앞에 게이트를 세운다. sso 의 값을 바꿔 상황을 만든다.
+async function setup({ env = {}, ready = true }: { env?: Record<string, string>; ready?: boolean } = {}) {
+  const sso = { roles: ['access'], azp: 'demo', nonce: '', down: false, ended: false, renewals: 0, form: new URLSearchParams() };
+  const clock = { now: Date.now() };
   const seen: http.IncomingHttpHeaders[] = [];
-  const app = http.createServer((req, res) => { seen.push(req.headers); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ path: req.url })); }).listen(0);
-  const appPort = (app.address() as { port: number }).port;
-  let pemCalls = 0;
-  const gate = createGate({ env, now: () => NOW, upstream: { host: '127.0.0.1', port: appPort }, fetchPem: async () => { pemCalls += 1; return PEM; } });
+  const app = await listen((req, res) => { seen.push(req.headers); res.end('ok'); });
+  const idp = await listen(async (req, res) => {
+    if (sso.down) { res.writeHead(500); return res.end(); }
+    if (req.url!.startsWith('/.well-known/')) return res.end(JSON.stringify({ issuer: idp.url, authorization_endpoint: `${idp.url}/auth`, token_endpoint: `${idp.url}/token`, end_session_endpoint: `${idp.url}/logout` }));
+    let body = ''; for await (const c of req) body += c;
+    sso.form = new URLSearchParams(body);
+    if (sso.form.get('grant_type') === 'refresh_token') sso.renewals += 1;
+    if (sso.ended) { res.writeHead(400); return res.end('{"error":"invalid_grant"}'); }
+    const user = { iss: idp.url, sub: 'u1', azp: sso.azp, email: 'Kim@X.com', exp: clock.now / 1000 + 300, resource_access: { 'demo-api': { roles: sso.roles } } };
+    return res.end(JSON.stringify({ access_token: jwt(user), id_token: jwt({ iss: idp.url, aud: 'demo', nonce: sso.nonce }), refresh_token: `r${sso.renewals}` }));
+  });
+  let gate: ReturnType<typeof createGate>;
+  const front = await listen((q, s) => { gate.handler(q, s).catch(() => s.end()); });
+  gate = createGate({ env: { LOGIN_ISSUER: idp.url, TOOL_URL: front.url, TOOL_ID: 'demo', ...env }, upstream: { host: '127.0.0.1', port: Number(new URL(app.url).port) }, now: () => clock.now });
   gate.setReady(ready);
-  const server = http.createServer((q, s) => { gate.handler(q, s).catch(() => s.end()); }).listen(0);
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  return { base, seen, pemCalls: () => pemCalls, close: () => { server.closeAllConnections(); server.close(); app.closeAllConnections(); app.close(); } };
+  const get = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) => fetch(front.url + path, { redirect: 'manual', headers, ...init });
+  const open = (path: string, cookie = '') => get(path, { accept: 'text/html', cookie });
+  // 로그인을 시작해 로그인 서버에서 돌아온 것까지 흉내 낸다.
+  const login = async (path = '/x?a=1') => {
+    const start = await open(path);
+    const q = new URL(start.headers.get('location')!).searchParams;
+    sso.nonce = q.get('nonce')!;
+    return { q, back: await get(`/auth/callback?code=c1&state=${q.get('state')}`, { cookie: cookiesOf(start) }) };
+  };
+  return { sso, clock, seen, front, idp, get, open, login, close: () => { front.close(); idp.close(); app.close(); } };
 }
 
-const ENV = { AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: 'kim@x.com, Admin@X.com' };
-const good = (email = 'kim@x.com', exp = NOW / 1000 + 60) => jwt({ email, exp });
-
-test('허용된 사람은 통과하고 앱에는 검증된 신원만 전달된다', async () => {
-  const t = await setup(ENV);
+test('로그인하면 처음 열려던 화면으로 돌아가고, 앱에는 확인된 이메일만 전달된다', async () => {
+  const t = await setup();
   try {
-    const r = await fetch(`${t.base}/sample?x=1`, { headers: { 'x-amzn-oidc-data': good(), 'x-amzn-oidc-accesstoken': 'SECRET', 'x-ax-user': 'attacker@x.com' } });
+    const { q, back } = await t.login();
+    assert.equal(q.get('client_id'), 'demo');
+    assert.equal(q.get('redirect_uri'), `${t.front.url}/auth/callback`);
+    assert.equal(crypto.createHash('sha256').update(t.sso.form.get('code_verifier')!).digest('base64url'), q.get('code_challenge'));
+    assert.equal(back.status, 303);
+    assert.equal(back.headers.get('location'), `${t.front.url}/x?a=1`);
+    assert.match(back.headers.getSetCookie().join('\n'), /ax_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax/);
+    const r = await t.get('/x', { cookie: `${cookiesOf(back)}; theme=dark`, 'x-ax-user': 'attacker@x.com', authorization: 'Bearer z' });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { path: '/sample?x=1' });
-    const h = t.seen[0]!;
-    assert.equal(h['x-ax-user'], 'kim@x.com');           // 요청이 가져온 값은 지워지고 검증된 이메일로 대체
-    assert.equal(h['x-amzn-oidc-accesstoken'], undefined); // 방문자 토큰은 앱에 넘기지 않는다
-    assert.equal(h['x-amzn-oidc-data'], undefined);
+    assert.equal(t.seen[0]!['x-ax-user'], 'kim@x.com');
+    assert.equal(t.seen[0]!.cookie, 'theme=dark');
+    assert.equal(t.seen[0]!.authorization, undefined);
   } finally { t.close(); }
 });
 
-test('이메일 대소문자는 구분하지 않고, 공개키는 한 번만 받아 캐시한다', async () => {
-  const t = await setup(ENV);
+test('로그인하지 않으면 화면은 로그인으로 보내고 API 는 401 이며 앱에 닿지 않는다', async () => {
+  const t = await setup();
   try {
-    assert.equal((await fetch(`${t.base}/`, { headers: { 'x-amzn-oidc-data': good('ADMIN@x.com') } })).status, 200);
-    assert.equal((await fetch(`${t.base}/`, { headers: { 'x-amzn-oidc-data': good('Kim@X.com') } })).status, 200);
-    assert.equal(t.pemCalls(), 1);
-  } finally { t.close(); }
-});
-
-test('목록에 없는 사람·헤더 없음·서명 불량·다른 ALB·만료는 403(한국어 안내)', async () => {
-  const t = await setup(ENV);
-  try {
-    const cases: Record<string, Record<string, string>> = {
-      '목록 밖': { 'x-amzn-oidc-data': good('other@x.com') },
-      '헤더 없음': {},
-      '서명 불량': { 'x-amzn-oidc-data': jwt({ email: 'kim@x.com', exp: NOW / 1000 + 60 }, { key: OTHER.privateKey }) },
-      '다른 ALB': { 'x-amzn-oidc-data': jwt({ email: 'kim@x.com', exp: NOW / 1000 + 60 }, { signer: ARN.replace('abc', 'evil') }) },
-      '만료': { 'x-amzn-oidc-data': good('kim@x.com', NOW / 1000 - 1) },
-      '형식 오류': { 'x-amzn-oidc-data': 'a.b' },
-    };
-    for (const [name, headers] of Object.entries(cases)) {
-      const r = await fetch(`${t.base}/`, { headers });
-      assert.equal(r.status, 403, name);
-      assert.match(await r.text(), /만든 사람만 열 수 있습니다/, name);
-    }
+    const r = await t.open('/');
+    assert.equal(r.status, 303);
+    assert.ok(r.headers.get('location')!.startsWith(`${t.idp.url}/auth?`));
+    for (const cookie of ['', 'ax_session=guess', 'ax_session=__proto__']) assert.equal((await t.get('/api/memos', { cookie })).status, 401);
     assert.equal(t.seen.length, 0);
   } finally { t.close(); }
 });
 
-test('다른 ALB가 서명한 것은 공개키를 받으러 가지도 않는다', async () => {
-  const t = await setup(ENV);
+test('입장 권한이 없거나 다른 도구의 토큰이면 들어오지 못한다', async () => {
+  const t = await setup();
   try {
-    await fetch(`${t.base}/`, { headers: { 'x-amzn-oidc-data': jwt({ email: 'kim@x.com', exp: NOW / 1000 + 60 }, { signer: ARN.replace('abc', 'evil') }) } });
-    assert.equal(t.pemCalls(), 0);
+    t.sso.roles = ['view'];
+    const { back } = await t.login();
+    assert.equal(back.status, 403);
+    assert.equal(cookiesOf(back), '');
+    assert.match(await back.text(), /kim@x\.com 계정은 이 도구를 쓸 권한이 없습니다/);
+    Object.assign(t.sso, { roles: ['access'], azp: 'other' });
+    assert.equal((await t.login()).back.status, 503);
   } finally { t.close(); }
 });
 
-test('교차 사이트 쓰기 요청은 403, 같은 사이트와 직접 입력은 통과', async () => {
-  const t = await setup(ENV);
+test('시작하지 않은 로그인, 바뀐 state·nonce 는 거절하고 다른 사이트로 보내지 않는다', async () => {
+  const t = await setup();
   try {
-    const h = { 'x-amzn-oidc-data': good(), 'content-type': 'application/json' };
-    assert.equal((await fetch(`${t.base}/api/products`, { method: 'POST', body: '{}', headers: { ...h, 'sec-fetch-site': 'cross-site' } })).status, 403);
-    assert.equal((await fetch(`${t.base}/api/products`, { method: 'POST', body: '{}', headers: { ...h, 'sec-fetch-site': 'same-site' } })).status, 403);
-    assert.equal((await fetch(`${t.base}/api/products`, { method: 'POST', body: '{}', headers: { ...h, 'sec-fetch-site': 'same-origin' } })).status, 200);
-    assert.equal((await fetch(`${t.base}/api/products`, { method: 'POST', body: '{}', headers: h })).status, 200);       // 헤더 없는 클라이언트
-    assert.equal((await fetch(`${t.base}/`, { headers: { 'x-amzn-oidc-data': good(), 'sec-fetch-site': 'cross-site' } })).status, 200); // 읽기는 막지 않는다
+    assert.equal((await t.get('/auth/callback?code=c&state=s')).status, 400);
+    const start = await t.open('/');
+    assert.equal((await t.get('/auth/callback?code=c&state=wrong', { cookie: cookiesOf(start) })).status, 400);
+    t.sso.nonce = 'wrong';
+    const state = new URL(start.headers.get('location')!).searchParams.get('state');
+    assert.equal((await t.get(`/auth/callback?code=c&state=${state}`, { cookie: cookiesOf(start) })).status, 400);
+    assert.equal((await t.login('//evil.example/x')).back.headers.get('location'), `${t.front.url}//evil.example/x`);
   } finally { t.close(); }
 });
 
-test('/healthz는 신원 없이 통과하고 방문자 헤더는 앱에 넘기지 않는다', async () => {
-  const t = await setup(ENV);
+test('토큰이 끝나면 한 번만 갱신하고, 권한 회수와 퇴사를 반영한다', async () => {
+  const t = await setup();
   try {
-    const r = await fetch(`${t.base}/healthz`, { headers: { 'x-amzn-oidc-accesstoken': 'SECRET', 'x-ax-user': 'attacker@x.com' } });
-    assert.equal(r.status, 200);
-    assert.equal(t.seen[0]!['x-amzn-oidc-accesstoken'], undefined);
-    assert.equal(t.seen[0]!['x-ax-user'], undefined);
+    let cookie = cookiesOf((await t.login()).back);
+    const later = () => { t.clock.now += 300_000; };
+    later();
+    const all = await Promise.all([1, 2, 3].map(() => t.get('/api/a', { cookie })));
+    assert.deepEqual(all.map((r) => r.status), [200, 200, 200]);
+    assert.equal(t.sso.renewals, 1);
+    later(); t.sso.down = true; // 로그인 서버가 잠깐 멈추면 막되, 로그인은 지우지 않는다
+    assert.equal((await t.get('/api/a', { cookie })).status, 503);
+    t.sso.down = false; assert.equal((await t.get('/api/a', { cookie })).status, 200);
+    later(); t.sso.roles = [];
+    assert.equal((await t.get('/api/a', { cookie })).status, 401);
+    t.sso.roles = ['access']; cookie = cookiesOf((await t.login()).back);
+    later(); t.sso.ended = true;
+    assert.equal((await t.get('/api/a', { cookie })).status, 401);
+    t.sso.ended = false;
+    assert.equal((await t.get('/api/a', { cookie })).status, 401); // 한 번 끝난 로그인은 되살아나지 않는다
   } finally { t.close(); }
 });
 
-test('설정이 비어 있으면 닫힌 채로 403이고(healthz만 예외), 준비 전에는 503', async () => {
-  const closed = await setup({});
+test('로그아웃하면 쿠키를 가지고 있어도 들어오지 못한다', async () => {
+  const t = await setup();
   try {
-    assert.equal((await fetch(`${closed.base}/`, { headers: { 'x-amzn-oidc-data': good() } })).status, 403);
-    assert.equal((await fetch(`${closed.base}/healthz`)).status, 200);
-  } finally { closed.close(); }
-  const noList = await setup({ AX_ALB_ARN: ARN });
-  try { assert.equal((await fetch(`${noList.base}/`, { headers: { 'x-amzn-oidc-data': good() } })).status, 403); } finally { noList.close(); }
-  const starting = await setup(ENV, false);
-  try {
-    assert.equal((await fetch(`${starting.base}/healthz`)).status, 503);
-    assert.equal((await fetch(`${starting.base}/`, { headers: { 'x-amzn-oidc-data': good() } })).status, 503);
-  } finally { starting.close(); }
-});
-
-const OPEN = { AX_ALB_ARN: ARN, AX_TOOL_OPEN: 'company' };
-
-test('회사 전체 공개(AX_TOOL_OPEN=company): 허용 목록이 비어 있어도 회사 로그인한 직원은 통과하고 앱에는 검증된 신원만 전달된다', async () => {
-  const t = await setup({ ...OPEN, AX_TOOL_ALLOWED: '' });
-  try {
-    const r = await fetch(`${t.base}/x`, { headers: { 'x-amzn-oidc-data': good('anyone@x.com'), 'x-amzn-oidc-accesstoken': 'SECRET', 'x-ax-user': 'attacker@x.com' } });
-    assert.equal(r.status, 200);
-    assert.equal(t.seen[0]!['x-ax-user'], 'anyone@x.com');
-    assert.equal(t.seen[0]!['x-amzn-oidc-accesstoken'], undefined);
+    const cookie = cookiesOf((await t.login()).back);
+    const out = await t.get('/auth/logout', { cookie, referer: `${t.front.url}/creators?q=%ED%95%9C&p=2` }, { method: 'POST' });
+    assert.equal(out.status, 303);
+    assert.ok(out.headers.get('location')!.startsWith(`${t.idp.url}/logout?`));
+    assert.equal((await t.get('/api/a', { cookie })).status, 401);
+    // 돌아온 첫 화면과 새로 고침은 안내에 머물고, 다시 로그인을 눌러야 로그인으로 간다
+    const left = cookiesOf(out);
+    // 다시 로그인하면 보던 화면으로 간다. 다른 주소를 직접 열었으면 그 주소로 간다
+    for (const [path, next] of [['/', '/creators?q=%ED%95%9C&p=2'], ['/', '/creators?q=%ED%95%9C&p=2'], ['/x', '/x']] as const) {
+      const r = await t.open(path, left);
+      assert.equal(r.status, 200);
+      assert.match(await r.text(), new RegExp(`로그아웃했습니다.*href="/auth/login\\?next=${encodeURIComponent(next).replaceAll('.', '\\.')}">다시 로그인`, 's'));
+    }
+    assert.equal((await t.get('/api/a', { cookie: left })).status, 401);
+    const again = await t.open(`/auth/login?next=${encodeURIComponent('/creators?p=2')}`, left);
+    assert.ok(again.headers.get('location')!.startsWith(`${t.idp.url}/auth?`));
+    const q = new URL(again.headers.get('location')!).searchParams; t.sso.nonce = q.get('nonce')!;
+    const back = await t.get(`/auth/callback?code=c1&state=${q.get('state')}`, { cookie: `${left}; ${cookiesOf(again)}` });
+    assert.equal(back.headers.get('location'), `${t.front.url}/creators?p=2`);
+    assert.match(back.headers.getSetCookie().join('\n'), /ax_left=; .*Max-Age=0/); // 표시가 지워져 다음에는 바로 로그인으로 간다
+    assert.equal((await t.open('/', cookiesOf(back))).status, 200);
+    t.seen.length = 0; await t.get('/api/a', { cookie: `${cookiesOf(back)}; ax_left=1; theme=dark` });
+    assert.equal(t.seen[0]!.cookie, 'theme=dark');
+    // 다른 사이트, 관문 주소, 깨진 값은 첫 화면으로 간다
+    for (const next of ['https://evil.example/x', '//evil.example/x', '/\\\\evil.example', 'javascript:alert(1)', '/auth/login', '/a\r\nset-cookie: x=1', '']) {
+      const s = await t.open(`/auth/login?next=${encodeURIComponent(next)}`);
+      const saved = JSON.parse(Buffer.from(cookiesOf(s).split('=')[1]!, 'base64url').toString('utf8')).next as string;
+      assert.equal(new URL(t.front.url + saved).origin, t.front.url);
+      assert.ok(['/', '/aset-cookie:%20x=1'].includes(saved), `${next} → ${saved}`);
+    }
+    for (const bad of ['%', '%2F%', '1', encodeURIComponent('//evil.example')]) assert.match(await (await t.open('/', `ax_left=${bad}`)).text(), /next=%2F"/);
+    t.sso.down = true; // 로그인 서버가 멈춰도 로그아웃된다
+    assert.equal((await t.get('/auth/logout', { cookie: cookiesOf(back) }, { method: 'POST' })).status, 303);
+    assert.equal((await t.get('/api/a', { cookie: cookiesOf(back) })).status, 401);
   } finally { t.close(); }
 });
 
-test('공개여도 로그인 증명은 그대로 확인한다: 헤더 없음·서명 불량·다른 ALB·만료·이메일 없음·ALB 설정 없음은 403', async () => {
-  const t = await setup(OPEN);
-  try {
-    const h = (v?: string): RequestInit => ({ headers: v ? { 'x-amzn-oidc-data': v } : {} });
-    assert.equal((await fetch(`${t.base}/`, h())).status, 403);
-    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 + 60 }, { key: OTHER.privateKey })))).status, 403);
-    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 + 60 }, { signer: 'arn:aws:elasticloadbalancing:ap-northeast-2:999:loadbalancer/app/other/zzz' })))).status, 403);
-    assert.equal((await fetch(`${t.base}/`, h(jwt({ email: 'a@x.com', exp: NOW / 1000 - 1 })))).status, 403);
-    assert.equal((await fetch(`${t.base}/`, h(jwt({ exp: NOW / 1000 + 60 })))).status, 403, '이메일 없는 토큰');
-  } finally { t.close(); }
-  const noArn = await setup({ AX_TOOL_OPEN: 'company' });
-  try { assert.equal((await fetch(`${noArn.base}/`, { headers: { 'x-amzn-oidc-data': good('a@x.com') } })).status, 403, 'ALB 설정이 없으면 공개여도 닫힌다'); } finally { noArn.close(); }
+test('로그인 설정이 없거나 https 가 아니면 닫힌다(healthz 만 예외), 준비 전에는 503', async () => {
+  for (const [name, value] of [['LOGIN_ISSUER', ''], ['LOGIN_ISSUER', 'http://sso.example'], ['TOOL_URL', ''], ['TOOL_ID', '']] as const) {
+    const t = await setup({ env: { [name]: value } });
+    try {
+      assert.equal((await t.open('/')).status, 503);
+      assert.equal((await t.get('/healthz')).status, 200);
+    } finally { t.close(); }
+  }
+  const s = await setup({ ready: false });
+  try { assert.equal((await s.get('/healthz')).status, 503); } finally { s.close(); }
 });
 
-test('공개가 아니면 기존대로 허용 목록만 통과하고, 허용 목록도 공개도 없으면 닫힌다', async () => {
-  const listed = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: 'kim@x.com' });
+test('다른 사이트에서 보낸 쓰기 요청은 403', async () => {
+  const t = await setup();
   try {
-    assert.equal((await fetch(`${listed.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 200);
-    assert.equal((await fetch(`${listed.base}/`, { headers: { 'x-amzn-oidc-data': good('other@x.com') } })).status, 403);
-  } finally { listed.close(); }
-  const closed = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: '', AX_TOOL_OPEN: '' });
-  try { assert.equal((await fetch(`${closed.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 403); } finally { closed.close(); }
-  const wrong = await setup({ AX_ALB_ARN: ARN, AX_TOOL_ALLOWED: '', AX_TOOL_OPEN: 'everyone' });
-  try { assert.equal((await fetch(`${wrong.base}/`, { headers: { 'x-amzn-oidc-data': good('kim@x.com') } })).status, 403, 'company 가 아닌 값은 공개로 보지 않는다'); } finally { wrong.close(); }
-});
-
-test('공개 도구도 다른 사이트에서 오는 쓰기 요청은 막는다(교차 사이트 보호 유지)', async () => {
-  const t = await setup(OPEN);
-  try {
-    const r = await fetch(`${t.base}/x`, { method: 'POST', headers: { 'x-amzn-oidc-data': good('a@x.com'), 'sec-fetch-site': 'cross-site' } });
-    assert.equal(r.status, 403);
+    const cookie = cookiesOf((await t.login()).back);
+    const post = (h: Record<string, string>) => t.get('/', { cookie, ...h }, { method: 'POST', body: '{}' });
+    assert.equal((await post({ 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await post({ origin: 'https://evil.example' })).status, 403);
+    assert.equal((await post({ 'sec-fetch-site': 'same-origin', origin: t.front.url })).status, 200);
   } finally { t.close(); }
 });

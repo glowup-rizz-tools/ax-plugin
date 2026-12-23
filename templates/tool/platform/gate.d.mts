@@ -2,9 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface GateOptions {
   env?: Record<string, string | undefined>;
-  fetchPem?: (region: string, kid: string) => Promise<string | null>;
-  now?: () => number;
   upstream?: { host: string; port: number };
+  now?: () => number;
 }
 
 export function createGate(options?: GateOptions): {

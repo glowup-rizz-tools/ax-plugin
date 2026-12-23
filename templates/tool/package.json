@@ -1,23 +1,39 @@
 {
   "name": "__TOOL_ID__",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.22"
   },
   "scripts": {
-    "start": "node --experimental-strip-types src/server.ts",
+    "dev": "node --watch --env-file-if-exists=.env.local scripts/dev.mjs",
+    "build": "vite build",
+    "start": "node platform/gate.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/check-standards.mjs",
-    "test": "node --experimental-strip-types --test test/*.test.ts"
-  },
-  "devDependencies": {
-    "@types/node": "22.20.7",
-    "@types/pg": "8.23.1",
-    "typescript": "5.9.3"
+    "db:check": "node --env-file-if-exists=.env.local scripts/check-db.mjs",
+    "test": "node --import tsx --test test/*.test.ts test/*.test.tsx"
   },
   "dependencies": {
+    "express": "5.3.0",
     "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "@tanstack/react-query": "5.108.9",
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-hook-form": "7.94.0",
+    "react-router": "8.5.5",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "8.4.5"
   }
 }

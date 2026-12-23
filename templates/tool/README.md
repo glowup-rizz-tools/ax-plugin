@@ -1,31 +1,43 @@
-# __TOOL_ID__ (AX 도구 템플릿)
+# __TOOL_ID__
 
-AX 공통 플랫폼의 도구 템플릿입니다. 새 도구는 이 레포를 복사해 만들어지며(`ax-create`), **개발팀 표준**을 따라야 배포됩니다.
+(이 도구가 하는 일을 한 줄로 적기)
+
+기술: Vite + React, Express, PostgreSQL, TypeScript
 
 ## 실행
 ```
 npm ci
-npm run typecheck && npm test
-npm start            # http://localhost:3000/healthz
+npm run dev          # http://localhost:3000 (화면과 서버를 함께 띄운다)
+npm run typecheck && npm run lint && npm test && npm run build
 ```
 
-## 구조(계층 경계)
-`ui → services → repositories → domain` (자세한 규칙: docs/ARCHITECTURE.md, 표준 문서: ax-agent-kit 레포 `standards/`)
+## 구조
+```
+server/   http → services → repositories → domain   서버(Express)
+web/      app → pages → widgets → features → entities → shared   화면(React)
+db/       표를 만드는 SQL
+```
+자세한 규칙은 `docs/ARCHITECTURE.md`에 있습니다.
+
+## 새 기능을 넣는 순서
+`db/migrations`(표) → `server/domain` → `server/repositories` → `server/services` → `server/http` → `server/app.ts`(연결) → `web/entities` → `web/features` → `web/pages` → `web/app/routes.tsx`(주소) → 테스트
 
 ## 데이터 저장
-- 배포하면 플랫폼이 도구마다 **전용 Postgres 스키마와 계정**을 만들고 `DATABASE_URL`, `DB_SCHEMA` 환경 변수로 넣어 줍니다(비밀값이라 레포에 두지 않습니다).
-- 코드는 `src/repositories/`에서만 DB에 접속합니다. 표는 `db/migrations/NNN_이름.sql`에 쓰고, 서버가 시작할 때 번호 순서로 한 번씩 자동 적용됩니다(이미 적용한 파일은 고치지 말고 새 번호 파일을 추가).
-- `DATABASE_URL`이 없으면(로컬·테스트) 메모리에 저장하므로 재시작하면 사라집니다.
-- 시험 서버에는 개인정보·급여·계약 정보를 넣지 않습니다.
-- 확인: `POST /api/products` `{"name":"..."}` 로 추가, `GET /api/products` 로 목록.
+- 데이터는 Supabase(PostgreSQL)의 도구 전용 스키마에 저장합니다. 연결은 `ax-deploy`가 돕고, 확인은 `npm run db:check`로 합니다.
+- 표는 `db/migrations/NNN_이름.sql`에 쓰고, 서버가 시작할 때 번호 순서로 한 번씩 적용합니다. 이미 적용한 파일은 고치지 말고 새 번호 파일을 추가합니다.
+- `DATABASE_URL`이 없으면 로컬·테스트에서는 내장 PostgreSQL을 쓰고, 끄면 사라집니다. 배포 환경에서는 오류를 냅니다.
+- 개인정보·급여·계약 정보를 다루려면 먼저 개발팀과 상의합니다.
 
 ## 누가 열 수 있나
-- 만든 도구는 기본적으로 **만든 사람(과 관리자)만** 열 수 있습니다. 다른 사람과 함께 쓰려면 개발팀에 공유를 요청하세요.
-- (개발자용) 컨테이너 앞단의 `platform/gate.mjs`(보호 파일)가 ALB의 `x-amzn-oidc-data`를 검증해 허용 목록(`AX_TOOL_ALLOWED`)에 있는 사람만 앱으로 넘깁니다. 앱은 검증된 이메일을 `x-ax-user` 헤더로 받습니다. 설정이 비어 있으면 닫힌 채로 403입니다.
+- **회사 로그인을 한 사람 가운데 이 도구의 입장 권한을 받은 사람만** 열 수 있습니다. 도구와 사람은 개발팀이 회사 로그인 서버에 등록합니다.
+- `platform/gate.mjs`(고치지 않는 파일)가 앞에서 로그인을 확인하고, 확인한 회사 이메일을 `x-ax-user` 헤더로 앱에 넘깁니다. 서버 코드는 `server/http/user.ts`로 읽습니다. 권한은 몇 분마다 다시 확인합니다.
+- 들어온 사람은 모두 같은 데이터를 봅니다. 사람마다 볼 수 있는 범위가 달라야 하면 개발팀과 상의합니다.
+- 내 컴퓨터(`npm run dev`)에서는 로그인 없이 열리고, 만든 사람은 `local@localhost`로 기록됩니다.
 
 ## 새 도구로 쓸 때 꼭 고칠 것
-1. `ax-tool.json`(도구 ID·담당자·목적·다루는 데이터·외부 연결)과 `OWNERS`
+1. `ax-tool.json`(도구 ID·담당자·목적·다루는 데이터·외부 연결)과 `OWNERS`. 다루는 데이터(`data_classes`) 예: `["업무 기록"]`, `["연락처", "주문"]`, 없으면 `[]`
 2. `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md` 내용
-3. 비밀값은 코드·레포에 넣지 않기(환경 변수 예시 파일에는 이름만)
+3. 견본(메모) 코드, 표, 테스트를 지우고 내 업무로 바꾸기
+4. 비밀값은 코드·레포에 넣지 않기(환경 변수 예시 파일에는 이름만)
 
-`npm run lint`(표준 점검)가 통과해야 CI가 통과하고 배포됩니다.
+`npm run lint`(표준 점검)가 통과해야 배포할 수 있습니다.

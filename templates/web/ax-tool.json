@@ -1,9 +1,0 @@
-{
-  "tool_id": "__TOOL_ID__",
-  "owner": "__OWNER__",
-  "dept": "dev",
-  "purpose": "TODO: 이 도구가 하는 일을 한 줄로 적으세요",
-  "data_classes": [],
-  "external_connections": [],
-  "stack": { "node": "22", "typescript": "5.9.3", "next": "16.5.1" }
-}

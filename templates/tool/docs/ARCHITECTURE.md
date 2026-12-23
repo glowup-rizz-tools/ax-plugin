@@ -1,21 +1,27 @@
-# 구조와 계층 경계
+# 구조와 경계
 
+규칙 전문은 ax-plugin 저장소의 `standards/`에 있고, `npm run lint`가 확인합니다.
+
+## 서버 (`server/`) — 표준 2, 점검 R6
 | 계층 | 위치 | 할 일 | 가져올 수 있는 것 |
 |---|---|---|---|
-| ui | `src/ui` | HTTP 입출력(요청 검증, 응답 모양) | services, domain, config |
-| services | `src/services` | 업무 규칙 | repositories, adapters, domain, config |
-| repositories | `src/repositories` | 데이터 접근(DB, S3, 회사 데이터 API) | domain, config |
-| adapters | `src/adapters` | 외부 서비스 호출 | domain, config |
-| domain | `src/domain` | 타입과 순수 규칙 | 없음 |
-| 조립 | `src/app.ts`, `src/server.ts` | 계층을 연결 | 전부 |
-| 설정 | `src/config.ts` | **환경 변수를 읽는 유일한 곳** | - |
+| http | `server/http` | 요청 읽기, 응답 모양 | services, domain, config |
+| services | `server/services` | 업무 규칙 | repositories, adapters, domain, config |
+| repositories | `server/repositories` | DB 읽기·쓰기 | domain, config |
+| adapters | `server/adapters` | 외부 서비스 호출 | domain, config |
+| domain | `server/domain` | 타입과 순수 규칙 | 없음 |
+| 조립 | `server/app.ts` | 계층을 연결. `createApiRouter`가 이 도구의 API 묶음 | 전부 |
+| 설정 | `server/config.ts` | 환경 변수를 읽는 유일한 곳 | - |
 
-## 절대 규칙
-- ui는 repositories·DB 라이브러리를 직접 가져오지 않는다.
-- 다른 계층은 ui를 가져오지 않는다.
-- DB·S3·외부 SDK는 repositories/adapters에서만 쓴다. 외부 호출(fetch)도 adapters/repositories에서만.
-- `process.env`는 `src/config.ts`에서만.
-- 사용자 데이터는 **요청한 사용자의 토큰**으로 회사 데이터 API를 통해 읽는다(제작자 권한이나 공용 계정 금지).
+## 화면 (`web/`) — 표준 4, 점검 R9
+`app → pages → widgets → features → entities → shared` (위에서 아래로만 가져옵니다. 다른 조각은 `index.ts`로만 가져옵니다.)
+
+화면과 서버는 서로의 코드를 가져오지 않고 `/api`로만 주고받습니다.
+
+## 데이터 (`db/migrations/`) — 표준 5, 점검 R10
+| 화면 항목 | 저장 위치(표.컬럼) 또는 계산·화면 상태 | 근거 | 확실/추정 |
+|---|---|---|---|
+| (채우기) | | | |
 
 ## 데이터·외부 연결 (이 도구에 맞게 채우기)
 - 다루는 데이터: (ax-tool.json `data_classes`와 같게)
