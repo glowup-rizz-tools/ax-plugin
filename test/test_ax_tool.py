@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, base64, unittest
+import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -43,8 +43,8 @@ class T(unittest.TestCase):
         for k, v in files.items(): (p / k).parent.mkdir(parents=True, exist_ok=True); (p / k).write_text(v, encoding="utf-8")
         return p
 
-    def created(self, web=False):
-        c, o = self.run_tool("create", "ax-demo-tool", "--owner", "Kim@Example.com", *(["--web"] if web else [])); self.assertEqual(c, 0, o)
+    def created(self):
+        c, o = self.run_tool("create", "ax-demo-tool", "--owner", "Kim@Example.com"); self.assertEqual(c, 0, o)
         p = self.d / "ax-demo-tool"; j = p / "ax-tool.json"
         j.write_text(j.read_text(encoding="utf-8").replace("TODO: ", ""), encoding="utf-8")
         t = json.loads(j.read_text(encoding="utf-8")); t["purpose"] = "가격 비교"; t["dept"] = "영업"; j.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
@@ -57,12 +57,10 @@ class T(unittest.TestCase):
 
     # ---- 만들기
     def test_create(self):
-        for web in (False, True):
-            p = self.created(web); all_text = "".join(f.read_text(encoding="utf-8", errors="ignore") for f in p.rglob("*") if f.is_file())
-            self.assertNotIn("__TOOL_ID__", all_text); self.assertNotIn("__OWNER__", all_text)
-            c, o = self.run_tool("create", "ax-demo-tool", "--owner", "a@b.co"); self.assertEqual(c, 1); self.assertIn("이미 같은 이름", o)
-            r = self.check(p, "--offline"); self.assertEqual(r["stack"]["level"], "ok", r["stack"]); self.assertEqual(r["stack"]["stores"], ["PostgreSQL"])
-            import shutil; shutil.rmtree(p)
+        p = self.created(); all_text = "".join(f.read_text(encoding="utf-8", errors="ignore") for f in p.rglob("*") if f.is_file())
+        self.assertNotIn("__TOOL_ID__", all_text); self.assertNotIn("__OWNER__", all_text)
+        c, o = self.run_tool("create", "ax-demo-tool", "--owner", "a@b.co"); self.assertEqual(c, 1); self.assertIn("이미 같은 이름", o)
+        s = self.check(p, "--offline")["stack"]; self.assertEqual((s["level"], s["framework"], s["stores"]), ("ok", "Vite + React + Express", ["PostgreSQL"]), s)
         self.assertEqual(self.run_tool("create", "Bad Name", "--owner", "a@b.co")[0], 1)
         self.assertEqual(self.run_tool("create", "ax-no-owner")[0], 1)
 
@@ -79,8 +77,13 @@ class T(unittest.TestCase):
             self.assertEqual((s["language"], s["framework"], set(s["stores"]), s["level"]), (lang, fw, stores, "convert"))
 
     def test_supabase_api_only_is_adjust(self):
-        s = self.check(self.make("s", {"package.json": '{"dependencies":{"next":"16","@supabase/supabase-js":"2"},"devDependencies":{"typescript":"5"}}'}), "--offline")["stack"]
+        s = self.check(self.make("s", {"package.json": '{"dependencies":{"react":"19","vite":"8","express":"5","@supabase/supabase-js":"2"},"devDependencies":{"typescript":"5"}}'}), "--offline")["stack"]
         self.assertEqual(s["level"], "adjust")
+
+    def test_other_frameworks_need_conversion(self):
+        for i, (deps, want) in enumerate(((["next", "pg"], ["화면 틀: Next.js", "서버 틀: Next.js"]), (["react", "vite", "pg"], ["서버 틀: 없음"]), (["fastify", "pg"], ["서버 틀: Fastify"]), (["react", "react-scripts", "express", "pg"], ["화면 틀: Create React App"]))):
+            s = self.check(self.make("f%d" % i, {"package.json": json.dumps({"dependencies": {k: "1" for k in deps}, "devDependencies": {"typescript": "5"}})}), "--offline")["stack"]
+            self.assertEqual([x.split(" → ")[0] for x in s["convert"]], want)
 
     def test_railway_and_supabase_state(self):
         p = self.make("t", {"index.html": "x"})
@@ -99,10 +102,11 @@ class T(unittest.TestCase):
     def test_env_flow(self):
         p = self.created(); f = p / ".env.local"
         c, o = self.run_tool("env-init", p); self.assertEqual(c, 1); self.assertIn("DATABASE_URL 이 비어", o)
-        pw = [l for l in f.read_text().splitlines() if l.startswith("TOOL_PASSWORD=")][0].split("=", 1)[1]
-        self.assertGreaterEqual(len(pw), 16); self.assertNotIn(pw, o)
+        self.assertIn("LOGIN_ISSUER 가 비어", o)
         if os.name != "nt": self.assertEqual(f.stat().st_mode & 0o777, 0o600)
         base = f.read_text(); self.run_tool("env-init", p); self.assertEqual(f.read_text(), base)
+        f.write_text(base.replace("LOGIN_ISSUER=", "LOGIN_ISSUER=http://sso.example")); self.assertIn("https://", self.run_tool("env-check", p)[1])
+        base = base.replace("LOGIN_ISSUER=", "LOGIN_ISSUER=https://sso.example/realms/x")
         fill = lambda url: f.write_text(base.replace("DATABASE_URL=", "DATABASE_URL=" + url))
         for url, msg in ((POOLER % 6543, "6543"), ("postgresql://postgres:FIXTUREpw@db.abcd.supabase.co:5432/postgres", "Direct"),
                          ("postgresql://postgres.a:[YOUR-PASSWORD]@aws-0-x.pooler.supabase.com:5432/postgres", "YOUR-PASSWORD"), ("mysql://a:FIXTUREpw@h/d", "PostgreSQL")):
@@ -110,9 +114,9 @@ class T(unittest.TestCase):
             self.assertEqual(self.run_tool("env-push", p, "--service", "s")[0], 1)
         self.assertFalse((self.d / "log").exists())
         fill(POOLER % 5432); self.assertEqual(self.run_tool("env-check", p)[0], 0)
-        c, o = self.run_tool("env-push", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertNotIn(pw, o)
+        c, o = self.run_tool("env-push", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertNotIn("FIXTUREpw", o)
         rows = [json.loads(l) for l in (self.d / "log").read_text().splitlines()]; got = {r["args"][2]: r["stdin"] for r in rows}
-        self.assertEqual(got["DATABASE_URL"], POOLER % 5432); self.assertEqual(got["TOOL_PASSWORD"], pw); self.assertEqual(got["PORT"], "3000"); self.assertEqual(got["TOOL_ID"], "ax-demo-tool")
+        self.assertEqual(got["DATABASE_URL"], POOLER % 5432); self.assertEqual(got["LOGIN_ISSUER"], "https://sso.example/realms/x"); self.assertEqual(got["PORT"], "3000"); self.assertEqual(got["TOOL_ID"], "ax-demo-tool")
         self.assertNotIn("FIXTUREpw", json.dumps([r["args"] for r in rows]))
 
     def test_deploy(self):
@@ -120,24 +124,27 @@ class T(unittest.TestCase):
         c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o)
         (self.d / "state.json").write_text('[{"id":"old","status":"SUCCESS"}]')
         c, o = self.run_tool("deploy", p, "--service", "s", FAKE_END="FAILED"); self.assertEqual(c, 1); self.assertIn("배포가 실패", o)
-        (p / "db/migrations/002_bad.sql").write_text("CREATE TABLE a (b uuid REFERENCES c(id));")
+        (p / "db/migrations/002_bad.sql").write_text("CREATE TABLE a (b bigint REFERENCES c(id));")
         c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1); self.assertIn("R10", o)
         (p / "platform/gate.mjs").unlink(); c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1); self.assertIn("접속 잠금", o)
 
     def test_verify(self):
-        p = self.created(); (p / ".env.local").write_text("TOOL_PASSWORD=fixture-only-value-1234\n")
-        want = "Basic " + base64.b64encode(b"kim@example.com:fixture-only-value-1234").decode()
+        p = self.created(); issuer = lambda v: (p / ".env.local").write_text("LOGIN_ISSUER=%s\n" % v)
         class H(http.server.BaseHTTPRequestHandler):
-            locked = True
+            locked = registered = True
             def log_message(self, *a): pass
             def do_GET(self):
-                ok = self.path == "/healthz" or not H.locked or self.headers.get("Authorization") == want
-                self.send_response(200 if ok else 401); self.end_headers()
+                if self.path.startswith("/sso/"): self.send_response(200 if H.registered else 400)
+                elif self.path == "/healthz" or not H.locked: self.send_response(200)
+                else: self.send_response(303); self.send_header("Location", url + "/sso/auth?client_id=x")
+                self.end_headers()
         s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
-        url = "http://127.0.0.1:%d" % s.server_port
+        url = "http://127.0.0.1:%d" % s.server_port; verify = lambda: self.run_tool("verify", p, "--url", url)
         try:
-            c, o = self.run_tool("verify", p, "--url", url); self.assertEqual(c, 0, o)
-            H.locked = False; c, o = self.run_tool("verify", p, "--url", url); self.assertEqual(c, 1); self.assertIn("누구나", o)
+            issuer(url + "/sso"); c, o = verify(); self.assertEqual(c, 0, o)
+            H.registered = False; c, o = verify(); self.assertEqual(c, 1); self.assertIn("등록을 확인", o)
+            H.registered = True; issuer("https://other.example"); self.assertEqual(verify()[0], 1)      # 엉뚱한 곳으로 보내면 실패
+            issuer(url + "/sso"); H.locked = False; c, o = verify(); self.assertEqual(c, 1); self.assertIn("누구나", o)
         finally: s.shutdown(); s.server_close()
         self.assertEqual(self.run_tool("verify", p, "--url", "http://example.com")[0], 1)
 
@@ -152,7 +159,8 @@ class T(unittest.TestCase):
         for i, f in enumerate(({"s.sql": "CREATE TABLE a (id serial PRIMARY KEY, b_id int REFERENCES b(id));"}, {"schema.prisma": "id Int @id @default(autoincrement())\nb B @relation(fields: [bId], references: [id])"},
                                {"m.py": "b = db.Column(ForeignKey('b.id'))\nx = 'INTEGER PRIMARY KEY AUTOINCREMENT'"})):
             self.assertEqual(len(st("sc%d" % i, {"app.py": "x", **f})["schema"]), 2, f)
-        self.assertEqual(st("sc9", {"app.py": "serial = 1  # references", "s.sql": "-- 물리 FOREIGN KEY 금지\nCREATE TABLE a (id uuid);"})["schema"], [])
+        self.assertEqual(st("sc9", {"app.py": "serial = 1  # references", "s.sql": "-- 물리 FOREIGN KEY 금지\nCREATE TABLE a (id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY);"})["schema"], [])
+        for i, sql in enumerate(("id uuid PRIMARY KEY", "id serial PRIMARY KEY", '"id" integer NOT NULL')): self.assertEqual(st("id%d" % i, {"s.sql": "CREATE TABLE a (%s);" % sql, "app.py": "x"})["schema"], ["DB ID: uuid·int → bigint 순번"])
 
     # ---- 저장소에 저장
     def test_save(self):
@@ -178,8 +186,8 @@ sys.exit(0)
 
         self.assertIn("ax-convert", self.run_tool("save", self.make("plain", {"index.html": "x"}))[1])
         p = self.created(); self.assertIn("로그인", save(FAKE_GH_OUT="1")[1])
-        (p / ".env.local").write_text("TOOL_PASSWORD=FIXTUREpw-local\n")
-        for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("src/x.md", POOLER % 5432, "DB 접속 주소"), ("src/y.md", "AKIA" + "A" * 16, "서비스 키")):
+        (p / ".env.local").write_text("DB_PASSWORD=FIXTUREpw-local\n")
+        for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
         self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("초대", o)
         c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
@@ -189,7 +197,7 @@ sys.exit(0)
         self.assertEqual(save()[0], 0)                                   # 바뀐 것이 없어도 실패하지 않는다
         state.write_text('{"isPrivate": false}'); self.assertIn("비공개 저장소가 아니", save()[1]); state.write_text('{"isPrivate": true}')
         # 지운 비밀값도 예전 기록에 있으면 막는다
-        (p / "src/z.md").write_text(POOLER % 5432); g(p, "add", "-A"); g(p, "commit", "-qm", "a"); (p / "src/z.md").unlink()
+        (p / "docs/z.md").write_text(POOLER % 5432); g(p, "add", "-A"); g(p, "commit", "-qm", "a"); (p / "docs/z.md").unlink()
         c, o = save(); self.assertEqual(c, 1); self.assertIn("예전 기록", o)
         g(p, "reset", "-q", "--hard", "HEAD~1"); g(p, "remote", "set-url", "origin", "https://github.com/other/repo.git"); self.assertIn("다른 저장소", save()[1])
         g(p, "remote", "remove", "origin"); self.assertIn("같은 이름", save()[1])

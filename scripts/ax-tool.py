@@ -1,17 +1,17 @@
 """도구 만들기·점검·저장·배포 도우미. 표준 라이브러리만 쓴다. 비밀값(주소·비밀번호)은 어떤 명령도 출력하지 않는다.
   ax-tool.py find [폴더...]                          만들어 둔 도구로 보이는 폴더를 찾는다(기본: 지금 폴더)
   ax-tool.py check <폴더> [--json] [--offline]       기술 스택, DB, Railway·Supabase 연결 상태를 점검한다(아무것도 바꾸지 않는다)
-  ax-tool.py create <이름> --owner <이메일> [--web]  표준 틀로 새 도구 폴더를 만든다(덮어쓰지 않는다)
-  ax-tool.py env-init <폴더>                         .env.local 을 준비한다(접속 비밀번호 자동 생성, DB 주소 칸은 비워 둔다)
+  ax-tool.py create <이름> --owner <이메일>  표준 틀로 새 도구 폴더를 만든다(덮어쓰지 않는다)
+  ax-tool.py env-init <폴더>                         .env.local 을 준비한다(로그인 서버와 DB 주소 칸은 비워 둔다)
   ax-tool.py env-check <폴더>                        .env.local 이 채워졌는지, DB 주소 종류가 맞는지 본다
   ax-tool.py env-push <폴더> --service <이름>        .env.local 의 값을 Railway 변수로 넣는다
   ax-tool.py deploy <폴더> --service <이름>          표준 점검 뒤 Railway 에 올리고 끝날 때까지 기다린다
-  ax-tool.py verify <폴더> --url <https 주소>        열리는지, 비밀번호 없이는 막히는지 확인한다
+  ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
   ax-tool.py save <폴더> [--message <설명>]          표준 점검과 비밀값 검사 뒤 회사 GitHub 비공개 저장소에 저장한다
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
-import base64, hashlib, json, os, pathlib, re, secrets, shutil, stat, subprocess, sys, time
+import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -176,16 +176,25 @@ def load_vars(d):
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a): return None      # 비밀번호가 다른 주소로 따라가지 않게 한다
+    def redirect_request(self, *a): return None      # 로그인 화면으로 보내는지 직접 본다
 
 
-def http_status(url, auth=None):
-    req = urllib.request.Request(url, headers={"User-Agent": "ax-tool"})
-    if auth: req.add_header("Authorization", "Basic " + base64.b64encode(("%s:%s" % auth).encode()).decode())
+def http_open(url):
+    """(응답 코드, 보내는 주소). 연결하지 못하면 (None, "")."""
+    req = urllib.request.Request(url, headers={"User-Agent": "ax-tool", "Accept": "text/html"})
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as r: return r.status
-    except urllib.error.HTTPError as e: return e.code
-    except (urllib.error.URLError, OSError, ValueError): return None
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as r: return r.status, ""
+    except urllib.error.HTTPError as e: return e.code, e.headers.get("Location") or ""
+    except (urllib.error.URLError, OSError, ValueError): return None, ""
+
+
+def http_status(url): return http_open(url)[0]
+
+
+def safe_url(url):
+    try: u = urllib.parse.urlsplit(url); host = u.hostname
+    except ValueError: return False
+    return bool(host) and (u.scheme == "https" or (u.scheme == "http" and host in ("127.0.0.1", "localhost")))
 
 
 # ---------- 기술 스택
@@ -195,7 +204,7 @@ def scan_code(d, max_files=400):
         dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP]
         for f in files:
             e = os.path.splitext(f)[1].lower()
-            if e in CODE:
+            if e in CODE and f != "check-standards.mjs":   # 점검기 안의 금지 목록을 사용 흔적으로 보지 않는다
                 exts[e] = exts.get(e, 0) + 1; n += 1
                 if n <= max_files: text.append(read(os.path.join(base, f), 60_000))
     return "\n".join(text), exts
@@ -212,11 +221,14 @@ DB_SIGNS = [
 # 표준 틀이 아닌 도구의 DB 구조에서 꼭 고쳐야 하는 것. SQL 파일, Prisma, ORM 코드를 함께 본다
 SCHEMA_SIGNS = [
     ("DB 관계: 물리 외래 키 → 논리 FK(필수)", r"\bREFERENCES\s+[\"`\[\w]|\bFOREIGN\s+KEY\b|\bForeignKey\(|\.references\(\s*\(|@relation\([^)]*fields"),
-    ("DB ID: 순번 → uuid", r"\b(?:BIG|SMALL|big|small)?(?:SERIAL|serial)\b(?=\s*(?:,|\)|PRIMARY|primary|NOT|not))|\b(?:AUTO_?INCREMENT|auto_?increment)\b|autoincrement\(\)"),
+    ("DB ID: uuid·int → bigint 순번", r"(?i)\bid[\"`\]]?\s+(?:uuid|int|integer|smallint|serial|int4)\b|\b(?:uuid|int|integer|serial)\s+(?:not\s+null\s+)?(?:auto_?increment\s+)?primary\s+key|@default\((?:uuid|cuid)\(|\b(?:uuid|serial|integer)\(\s*['\"]id['\"]|Column\(\s*(?:Integer|UUID)\b[^)\n]*primary_key"),
 ]
 
 
 MOCK_SIGN = r"\b(?:mock|dummy|fake|sample)[A-Za-z_]*\s*(?::[^=\n]{1,80})?=\s*[\[{]|from\s+['\"][^'\"]*(?:mock|dummy|fixtures?)[^'\"]*['\"]"
+
+
+STD_FRONT = "Vite + React"
 
 
 def schema_issues(d):
@@ -244,8 +256,12 @@ def stack_state(d):
     elif exts.get(".py") or pyreq.strip(): lang = "Python"
     elif exts.get(".html"): lang = "HTML 파일"
     else: lang = next((n for e, n in ((".php", "PHP"), (".rb", "Ruby"), (".go", "Go"), (".kt", "Kotlin"), (".java", "Java")) if exts.get(e)), "알 수 없음")
-    web = next((n for k, n in (("next", "Next.js"), ("nuxt", "Nuxt"), ("@sveltejs/kit", "SvelteKit"), ("svelte", "Svelte"), ("vue", "Vue"), ("react-scripts", "Create React App"),
-                               ("vite", "Vite"), ("react-dom", "React"), ("express", "Express"), ("fastify", "Fastify")) if k in deps), None)
+    pick = lambda pairs: next((n for k, n in pairs if k in deps), None)
+    front = pick((("next", "Next.js"), ("nuxt", "Nuxt"), ("@sveltejs/kit", "SvelteKit"), ("svelte", "Svelte"), ("vue", "Vue"), ("@angular/core", "Angular"), ("react-scripts", "Create React App")))
+    if not front and "react" in deps: front = STD_FRONT if "vite" in deps else "React"
+    if not front and "vite" in deps: front = "Vite"
+    back = pick((("express", "Express"), ("fastify", "Fastify"), ("@nestjs/core", "NestJS"), ("koa", "Koa"), ("hono", "Hono")))
+    web = " + ".join(x for x in (front, back) if x) or None
     if not web and lang == "Python":
         web = next((n for k, n in (("streamlit", "Streamlit"), ("django", "Django"), ("flask", "Flask"), ("fastapi", "FastAPI"), ("gradio", "Gradio")) if re.search(r"\b%s\b" % k, hay, re.I)), None)
     stores = [n for n, p in DB_SIGNS if re.search(p, hay)]
@@ -254,19 +270,21 @@ def stack_state(d):
 
     convert, adjust = [], []
     if lang != "TypeScript": convert.append("언어: %s → TypeScript(Node.js 22 이상)" % lang)
-    if web and web not in ("Next.js",) and lang in ("TypeScript", "JavaScript"): convert.append("화면·서버 틀: %s → %s" % (web, "표준 서버 틀" if web in ("Express", "Fastify") else "Next.js"))
+    if lang in ("TypeScript", "JavaScript"):
+        if front and front != STD_FRONT: convert.append("화면 틀: %s → %s" % (front, STD_FRONT))
+        if back != "Express" and (back or front): convert.append("서버 틀: %s → Express" % (back or ("Next.js" if front == "Next.js" else "없음")))
     for s in stores:
         if s not in ("PostgreSQL", "Supabase API"): convert.append("저장 방식: %s → PostgreSQL(Supabase)" % s)
     if "Supabase API" in stores: adjust.append("화면이나 코드에서 Supabase 를 직접 부름 → 서버의 저장소 계층에서 PostgreSQL 로 접속")
     places = list(dict.fromkeys("PostgreSQL" if x == "Supabase API" else x for x in stores))
     if len(places) > 1: convert.append("데이터 이원화: %s 에 나뉘어 저장됨 → PostgreSQL 한 곳으로 합치기(필수)" % ", ".join(places))
-    screen = bool(web in ("Next.js", "Nuxt", "SvelteKit", "Svelte", "Vue", "Create React App", "Vite", "React", "Streamlit", "Gradio") or exts.get(".html") or exts.get(".jsx") or exts.get(".tsx"))
+    screen = bool(front or web in ("Streamlit", "Gradio") or exts.get(".html") or exts.get(".jsx") or exts.get(".tsx"))
     mock = bool(re.search(MOCK_SIGN, text, re.I)); ui_only = screen and not stores
     if ui_only: convert.append("저장 기능 없음: 화면만 있는 도구로 보임%s → 화면을 분석해 표를 설계하고 실제 저장으로 연결" % ("(예시 데이터 사용)" if mock else ""))
     elif mock: adjust.append("예시 데이터(mock)가 코드에 남아 있음 → 실제 저장된 데이터로 교체")
     schema = schema_issues(d); adjust += schema
     gate = read(d / "platform" / "gate.mjs")
-    if "TOOL_PASSWORD" not in gate: adjust.append("접속 잠금이 %s" % ("옛 AX 서버용입니다 → 새 잠금으로 교체" if "AX_ALB_ARN" in gate else "없습니다 → 비밀번호 잠금 추가"))
+    if "LOGIN_ISSUER" not in gate: adjust.append("접속 잠금이 %s" % ("옛 방식입니다 → 회사 로그인으로 교체" if "AX_ALB_ARN" in gate or "TOOL_PASSWORD" in gate else "없습니다 → 회사 로그인 추가"))
     if lang == "TypeScript":
         code, out = run_checker(d)
         if code not in (0, None): adjust.append("표준 점검 위반 %d건" % len(re.findall(r"^ - \[R", out, re.M)))
@@ -311,7 +329,7 @@ def cmd_check(d, as_json, offline):
     print("[Railway] 폴더 연결: %s / 배포됨: %s%s" % (yn(rw["linked"]), yn(rw["deployed"]), " (최근 상태 %s)" % rw["status"] if rw["status"] else ""))
     for x in rw["domains"]: print("  - 주소: https://" + x)
     if rw["note"]: print("  - " + rw["note"])
-    if rw["open_to_anyone"]: print("  - 주의: 비밀번호 없이 누구나 열 수 있습니다")
+    if rw["open_to_anyone"]: print("  - 주의: 로그인 없이 누구나 열 수 있습니다")
     names = {"supabase-session": "연결됨", "supabase-transaction": "연결됨(6543 주소라 바꿔야 함)", "supabase-direct": "연결됨(Direct 주소라 바꿔야 함)", "api": "API 로만 사용"}
     print("[Supabase] 배포된 앱: %s / 이 컴퓨터 설정: %s" % (names.get(sb["deployed_app_uses"], "확인되지 않음"), names.get(sb["local_env"], "없음")))
     if r["other_hosts"]: print("[다른 배포 흔적] " + ", ".join(r["other_hosts"]))
@@ -320,12 +338,12 @@ def cmd_check(d, as_json, offline):
 
 
 # ---------- 만들기
-def cmd_create(name, owner, web):
+def cmd_create(name, owner):
     if not re.fullmatch(r"ax-[a-z0-9-]{2,40}", name): die("이름은 'ax-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: %s" % name)
     if not owner or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner): die("담당자 이메일이 필요합니다(--owner 이메일)")
     dest = pathlib.Path.cwd() / name
     if dest.exists(): die("이미 같은 이름의 폴더가 있어 그대로 둡니다: ./%s" % name)
-    shutil.copytree(ROOT / "templates" / ("web" if web else "tool"), dest, ignore=shutil.ignore_patterns("node_modules", ".next", ".env.local"))
+    shutil.copytree(ROOT / "templates" / "tool", dest, ignore=shutil.ignore_patterns("node_modules", "dist", ".env.local"))
     for p in dest.rglob("*"):
         if not p.is_file(): continue
         try:
@@ -334,7 +352,7 @@ def cmd_create(name, owner, web):
         n = s.replace("__TOOL_ID__", name).replace("__OWNER__", owner.lower())
         if n != s:
             with open(p, "w", encoding="utf-8", newline="") as f: f.write(n)   # Windows 에서 줄바꿈이 바뀌지 않게
-    print("도구 폴더를 만들었습니다: ./%s (%s)" % (name, "화면 있음" if web else "화면 없음"))
+    print("도구 폴더를 만들었습니다: ./%s" % name)
     print("다음: ax-tool.json 의 purpose(하는 일)와 dept(부서)를 채우고, 폴더 안에서 npm ci 를 실행하세요.")
     return 0
 
@@ -355,7 +373,7 @@ def cmd_env_init(d):
     cur = parse_env(read(p)); tool = load_json(d / "ax-tool.json").get("tool_id") or d.name
     add = []
     if not cur.get("TOOL_ID"): add.append("TOOL_ID=" + tool)
-    if not cur.get("TOOL_PASSWORD"): add.append("# 접속 비밀번호(자동 생성). 함께 쓸 동료에게만 알려 주세요\nTOOL_PASSWORD=" + secrets.token_urlsafe(18))
+    if "LOGIN_ISSUER" not in cur: add.append("# 회사 로그인 서버 주소. 개발팀이 도구를 등록하고 알려 줍니다(비밀값 아님)\nLOGIN_ISSUER=")
     if "DATABASE_URL" not in cur: add.append("# Supabase > Connect > Session pooler 주소를 = 뒤에 붙여 넣으세요. [YOUR-PASSWORD] 자리에는 DB 비밀번호를 넣습니다\nDATABASE_URL=")
     if add:
         old = read(p)
@@ -379,7 +397,9 @@ KIND_MSG = {
 
 def env_problems(d):
     e = parse_env(read(env_local(d))); bad = []
-    if len(e.get("TOOL_PASSWORD", "")) < 16: bad.append("TOOL_PASSWORD 가 없거나 16자보다 짧습니다(env-init 이 만들어 줍니다)")
+    login = e.get("LOGIN_ISSUER", "")
+    if not login: bad.append("LOGIN_ISSUER 가 비어 있습니다. 개발팀에 도구 등록을 요청하고 로그인 서버 주소를 받으세요")
+    elif not safe_url(login): bad.append("LOGIN_ISSUER 는 https:// 로 시작하는 주소여야 합니다")
     url = e.get("DATABASE_URL", "")
     if not url: bad.append("DATABASE_URL 이 비어 있습니다")
     elif KIND_MSG[db_kind(url)]: bad.append("DATABASE_URL: " + KIND_MSG[db_kind(url)])
@@ -412,7 +432,7 @@ def cmd_env_push(d, service):
 
 
 def cmd_deploy(d, service, timeout=900):
-    if "TOOL_PASSWORD" not in read(d / "platform" / "gate.mjs"): die("접속 잠금(platform/gate.mjs)이 없어 올리지 않습니다. 누구나 열 수 있는 주소가 됩니다. 먼저 ax-convert 로 전환하세요")
+    if "LOGIN_ISSUER" not in read(d / "platform" / "gate.mjs"): die("접속 잠금(platform/gate.mjs)이 없거나 옛 방식이라 올리지 않습니다. 먼저 ax-convert 로 전환하세요")
     if "platform/gate.mjs" not in read(d / "Dockerfile"): die("Dockerfile 이 접속 잠금을 거치지 않습니다. 표준 틀의 Dockerfile 을 쓰세요")
     code, out = run_checker(d)
     if code is None: die("Node.js 22 이상이 필요합니다")
@@ -433,16 +453,19 @@ def cmd_deploy(d, service, timeout=900):
 
 
 def cmd_verify(d, url):
-    u = urllib.parse.urlsplit(url)
-    if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost"): die("https 주소만 확인합니다")
-    base = "%s://%s" % (u.scheme, u.netloc); e = parse_env(read(env_local(d)))
-    allowed = [x.strip() for x in e.get("TOOL_ALLOWED_EMAILS", "").split(",") if x.strip()]
-    who = allowed[0] if allowed else load_json(d / "ax-tool.json").get("owner") or "check@example.com"
-    health, anon, full = http_status(base + "/healthz"), http_status(base + "/"), http_status(base + "/", (who, e.get("TOOL_PASSWORD", "")))
-    ok = [health == 200, anon == 401, full is not None and 200 <= full < 400]
-    for good, text, got in zip(ok, ("앱이 켜져 있음", "비밀번호 없이는 막힘", "비밀번호로 열림"), (health, anon, full)):
+    if not safe_url(url): die("https 주소만 확인합니다")
+    u = urllib.parse.urlsplit(url); base = "%s://%s" % (u.scheme, u.netloc)
+    issuer = parse_env(read(env_local(d))).get("LOGIN_ISSUER", "").rstrip("/")
+    health = http_status(base + "/healthz"); anon, to = http_open(base + "/")
+    locked = anon == 303 and bool(issuer) and to.startswith(issuer + "/")
+    # 등록되지 않은 도구나 주소면 로그인 서버가 400 으로 거절한다
+    login = http_status(to) if locked else None
+    ok = [health == 200, locked, login is not None and 200 <= login < 400]
+    for good, text, got in zip(ok, ("앱이 켜져 있음", "로그인 없이는 막힘", "로그인 서버에 이 도구와 주소가 등록됨"), (health, anon, login)):
         print(" - %s: %s (응답 %s)" % (text, "확인" if good else "실패", got if got is not None else "없음"))
-    if anon == 200: print("주의: 비밀번호 없이 누구나 열 수 있습니다. railway domain delete 로 주소를 바로 내리세요")
+    if anon == 200: print("주의: 로그인 없이 누구나 열 수 있습니다. railway domain delete 로 주소를 바로 내리세요")
+    if locked and not ok[2]: print("개발팀에 도구 이름과 주소를 보내 등록을 확인하세요: %s" % base)
+    if all(ok): print("남은 확인: 권한이 있는 사람이 직접 로그인해 열어 보기")
     return 0 if all(ok) else 1
 
 
@@ -585,14 +608,14 @@ def main(argv):
         try: return cmd_hook()
         except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
     owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); message = opt(a, "--message")
-    web, as_json, offline = flag(a, "--web"), flag(a, "--json"), flag(a, "--offline")
+    as_json, offline = flag(a, "--json"), flag(a, "--offline")
     if c == "find":
         found = find([folder(x) for x in a] or [pathlib.Path.cwd()])
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
     if len(a) != 1: print(__doc__); return 2
-    if c == "create": return cmd_create(a[0], owner, web)
+    if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])
     d = folder(a[0])
     if c == "save": return cmd_save(d, message)

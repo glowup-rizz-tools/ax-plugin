@@ -5,5 +5,5 @@
   "purpose": "TODO: 이 도구가 하는 일을 한 줄로 적으세요",
   "data_classes": [],
   "external_connections": [],
-  "stack": { "node": "22", "typescript": "5.9.3" }
+  "stack": { "node": "22", "typescript": "5.9.3", "react": "19.3.1", "vite": "8.4.5", "express": "5.3.0" }
 }
