@@ -33,7 +33,7 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 
 ## 예전 틀을 새 틀에 맞추기(Node 26, pnpm 12, TypeScript 7)
 0.9.4 이하 틀로 만든 도구는 R1, R4, R5가 함께 나온다. 도구 안의 점검 스크립트도 옛것이라 `pnpm run lint`는 통과할 수 있으니 `ax-tool.py check <폴더>`의 결과를 본다. 직원에게 묻지 않고 도구 폴더에서 한 번에 바꾼다.
-1. `ax-deploy` 1단계의 1번대로 Node.js 26과 pnpm 12를 준비한다. 폴더를 복사해 백업한다. 템플릿(`${CLAUDE_PLUGIN_ROOT}/templates/tool/`)에서 `Dockerfile`, `pnpm-workspace.yaml`, `scripts/check-standards.mjs`, `test/standards.test.ts`를 가져온다. 점검 스크립트와 그 테스트는 짝이라 하나만 바꾸면 테스트가 실패한다.
+1. `ax-deploy`의 "준비: Node.js와 pnpm" 1번대로 Node.js 26과 pnpm 12를 준비한다. 폴더를 복사해 백업한다. 템플릿(`${CLAUDE_PLUGIN_ROOT}/templates/tool/`)에서 `Dockerfile`, `pnpm-workspace.yaml`, `scripts/check-standards.mjs`, `test/standards.test.ts`를 가져온다. 점검 스크립트와 그 테스트는 짝이라 하나만 바꾸면 테스트가 실패한다.
 2. `package.json`의 `packageManager`, `engines`, `devEngines`와 `typescript`, `@types/node` 버전을 템플릿과 같게 한다. `ax-tool.json`의 `stack.node`와 `stack.typescript`도 맞춘다.
 3. `pnpm import`로 지금 쓰는 버전을 그대로 `pnpm-lock.yaml`에 옮긴다. 그 뒤에 `package-lock.json`과 `node_modules`를 지운다.
 4. `pnpm install`, `pnpm run typecheck`, `pnpm run lint`, `pnpm test`, `pnpm run build`가 모두 통과하는지 본다.
@@ -47,7 +47,7 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 | `ERR_PNPM_IGNORED_BUILDS` | 패키지가 설치 스크립트를 실행하려고 한 것이다. 이름을 `pnpm-workspace.yaml`의 `allowBuilds`에 `false`로 적고, 그 기능이 동작하지 않을 때만 `true`로 바꾼다 |
 | `ERR_PNPM_OUTDATED_LOCKFILE` | `package.json`만 바뀌었다. `pnpm install`을 실행해 `pnpm-lock.yaml`을 맞춘다 |
 | `ERR_PNPM_BAD_RUNTIME_VERSION` | Node.js가 26이 아니다. https://nodejs.org 에서 26(LTS)을 설치하게 한다. 안내에 나오는 `runtimeOnFail`로 검사를 끄지 않는다 |
-| `packages field missing or empty` | pnpm이 오래됐다. `ax-deploy` 1단계의 1번대로 12를 설치한다 |
+| `packages field missing or empty` | pnpm이 오래됐다. `ax-deploy`의 "준비: Node.js와 pnpm" 1번대로 12를 설치한다 |
 
 ## 하지 않는 것
 - 점검을 통과시키려고 점검 스크립트를 약하게 고치지 않는다(표준 위반을 가리는 것이다). 규칙이 현실과 맞지 않으면 개발팀에 예외·개정을 요청한다.
