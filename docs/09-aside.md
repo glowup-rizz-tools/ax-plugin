@@ -1,5 +1,5 @@
 # Aside MCP 처음 연결
-**Claude Code나 Claude 데스크톱 앱을 쓰는 사람이 Aside를 연결할 때만 보는 문서다.** Aside 안에서 AX 도구를 만드는 사람은 [README](../README.md#aside에-설치하기)를 따른다.
+**Claude Code나 Claude 데스크톱 앱을 쓰는 사람이 Aside를 연결할 때만 보는 문서다.** Aside 안에서 AX 도구를 만드는 사람은 [README](../README.md)를 따른다.
 
 Claude로 일하되 브라우저·앱 조작은 Aside로 하게 하는 설정을 돕는다(`ax-aside`). 회사 서버와는 통신하지 않는다.
 

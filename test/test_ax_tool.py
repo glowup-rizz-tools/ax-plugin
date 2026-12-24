@@ -38,7 +38,7 @@ class T(unittest.TestCase):
         b = self.d / "bin"; b.mkdir(); (b / "railway").write_text(FAKE); (b / "railway").chmod(0o755); (b / "pnpm").write_text(FAKE_PNPM); (b / "pnpm").chmod(0o755)
         (self.d / "state.json").write_text("[]")
         self.env = {**os.environ, "PATH": "%s%s%s" % (b, os.pathsep, os.environ["PATH"]), "AX_RAILWAY_CONFIG": str(self.d / "rw.json"), "AX_NOTICE_FILE": str(self.d / "notice.json"),
-                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01", "AX_START_FILE": str(self.d / "start.json"),
+                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01", "AX_START_FILE": str(self.d / "start.json"), "AX_ROLE_FILE": str(self.d / "role.json"),
                     "PYTHONDONTWRITEBYTECODE": "1"}
 
     def tearDown(self): self.tmp.cleanup()
@@ -84,10 +84,10 @@ class T(unittest.TestCase):
 
     def test_aside_guard_asks_for_permission_not_install(self):
         home = str(self.d / ".aside/runtime/home"); p = self.make("tool", {"app.py": "import flask"})
-        for cmd in (("access",), ("save", p, "--name", "ax-guard"), ("deploy", p, "--service", "web")):
+        for cmd in (("access",), ("role", "deployer"), ("save", p, "--name", "ax-guard"), ("deploy", p, "--service", "web")):
             c, o = self.run_tool(*cmd, HOME=home, USERPROFILE=home); self.assertEqual(c, 1, o); self.assertIn("모두 허용", o); self.assertNotIn("설치해야", o)
         self.assertFalse((p / ".git").exists())
-        c, o = self.run_tool("check", p, HOME=home, USERPROFILE=home); self.assertIn("전환 필요", o); self.assertIn("폴더 연결: 확인 못 함", o); self.assertIn("모두 허용", o); self.assertIn("되돌리", o); self.assertNotIn("로그인이 필요", o)
+        c, o = self.run_tool("check", p, HOME=home, USERPROFILE=home); self.assertIn("전환 필요", o); self.assertIn("폴더 연결: 확인 못 함", o); self.assertIn("모두 허용", o); self.assertIn("되돌리", o); self.assertIn("일반 사용자는 그대로", o); self.assertNotIn("로그인이 필요", o)
 
     def test_create_refuses_aside_settings_folder(self):
         here = self.d / ".aside/u/3"; here.mkdir(parents=True)
@@ -167,6 +167,9 @@ class T(unittest.TestCase):
 
     def test_railway_and_supabase_state(self):
         p = self.make("t", {"index.html": "x"})
+        for e in ({}, {"FAKE_LOGGED_OUT": "1"}): self.assertIn("일반 사용자용", self.check(p, **e)["railway"]["note"])
+        self.assertFalse((self.d / "log").exists())
+        self.run_tool("role", "deployer")
         r = self.check(p)["railway"]; self.assertFalse(r["linked"]); self.assertFalse(r["deployed"]); self.assertIn("연결돼 있지 않습니다", r["note"])
         r = self.check(p, FAKE_LOGGED_OUT="1")["railway"]; self.assertIsNone(r["deployed"]); self.assertIn("로그인", r["note"])
         self.link(p); (self.d / "state.json").write_text('[{"id":"2","status":"FAILED"},{"id":"1","status":"SUCCESS"}]')
@@ -185,9 +188,27 @@ class T(unittest.TestCase):
         self.make("업무", {"회의록 저장.html": "x"}); self.make("업무/ax-order", {"package.json": "{}"})
         self.assertEqual([unicodedata.normalize("NFC", x) for x in self.run_tool("find", self.d / "업무")[1].splitlines()], [str(self.d / "업무"), str(self.d / "업무/ax-order")])      # HTML 이 하나 있어도 안쪽 도구를 놓치지 않는다
 
+    # ---- 배포 담당자와 일반 사용자
+    def test_only_deployer_computer_deploys(self):
+        p = self.created(); self.link(p); self.run_tool("env-init", p); f = p / ".env.local"
+        f.write_text(f.read_text().replace("LOGIN_ISSUER=", "LOGIN_ISSUER=https://sso.example/realms/x").replace("DATABASE_URL=", "DATABASE_URL=" + POOLER % 5432))
+        def refused():
+            for cmd in ("env-push", "deploy"):
+                c, o = self.run_tool(cmd, p, "--service", "s"); self.assertEqual(c, 1, o); self.assertIn("배포 담당자", o); self.assertIn("배포 요청", o)
+            self.assertFalse((self.d / "log").exists()); self.assertFalse((self.d / "log.pnpm").exists()); self.assertEqual((self.d / "state.json").read_text(), "[]")
+        refused()
+        self.assertEqual(self.run_tool("role", "admin")[0], 1); refused()
+        for broken in ("", "[]", '{"role": "member"}'): (self.d / "role.json").write_text(broken); refused()
+        c, o = self.run_tool("role", "deployer"); self.assertEqual(c, 0, o); self.assertIn("배포 담당자용", o)
+        c, o = self.run_tool("env-push", p, "--service", "s"); self.assertEqual(c, 0, o)
+        c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 0, o)
+        c, o = self.run_tool("role", "member"); self.assertEqual(c, 0, o); self.assertIn("일반 사용자용", o)
+        c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1, o); self.assertIn("배포 담당자용 컴퓨터가 아니어서", o)
+        (self.d / "role.json").unlink(); (self.d / "role.json").mkdir(); c, o = self.run_tool("role", "deployer"); self.assertEqual(c, 1, o); self.assertIn("기록하지 못했습니다", o)
+
     # ---- 배포 준비와 배포
     def test_env_flow(self):
-        p = self.created(); f = p / ".env.local"
+        p = self.created(); f = p / ".env.local"; self.run_tool("role", "deployer")
         c, o = self.run_tool("env-init", p); self.assertEqual(c, 1); self.assertIn("DATABASE_URL 이 비어", o)
         self.assertIn("LOGIN_ISSUER 가 비어", o)
         if os.name != "nt": self.assertEqual(f.stat().st_mode & 0o777, 0o600)
@@ -226,7 +247,7 @@ class T(unittest.TestCase):
         if os.name != "nt": self.assertEqual(f.stat().st_mode & 0o777, 0o600)
 
     def test_deploy(self):
-        p = self.created()
+        p = self.created(); self.run_tool("role", "deployer")
         c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1); self.assertIn("연결돼 있지", o); self.link(p)
         c, o = self.run_tool("deploy", p, "--service", "s", FAKE_WORKSPACE="someone's Projects"); self.assertEqual(c, 1); self.assertIn("다른 작업 공간", o)
         only = self.d / "only"; only.mkdir()
@@ -290,8 +311,13 @@ if sys.argv[2] != "user/memberships/orgs/Glowup-Rizz-Official": sys.exit(9)
 o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else 1)
 """ % sys.executable); gh.chmod(0o755)
         spaces = lambda *n: json.dumps({"workspaces": [{"id": "1", "name": x} for x in n]}); mine = spaces("me", "developerrizz's Projects"); active = '{"state":"active"}'
+        run = lambda **e: self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e})
+        for e in ({}, {"FAKE_LOGGED_OUT": "1"}):      # 일반 사용자에게는 Railway 와 Supabase 로그인을 시키지 않는다
+            c, o = run(**e); self.assertEqual(c, 0, o); self.assertIn("일반 사용자용", o.splitlines()[0]); self.assertIn("README", o.splitlines()[0]); self.assertIn("[됨]", o); self.assertNotIn("railway login", o); self.assertNotIn("supabase.com", o)
+        self.assertEqual(run(FAKE_GH_OUT="1")[0], 1)
+        self.run_tool("role", "deployer")
         def access(**e):
-            c, o = self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 3, o); return c, rows[0], rows[1], rows[2]
+            c, o = run(**e); rows = o.splitlines(); self.assertEqual(len(rows), 4, o); self.assertIn("배포 담당자용", rows[0]); return c, *rows[1:]
         c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
         for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "수락"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "초대를 요청"),
                             ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
@@ -310,7 +336,7 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
     def test_programs_are_found_with_aside_path(self):
         b = self.d / ".local" / "bin"; b.mkdir(parents=True)
         for n in ("gh", "railway"): (b / n).write_text("#!/bin/sh\nexit 4\n"); (b / n).chmod(0o755)
-        env = {**self.env, "HOME": str(self.d), "PATH": "/usr/bin:/bin"}
+        env = {**self.env, "HOME": str(self.d), "PATH": "/usr/bin:/bin"}; self.run_tool("role", "deployer")
         r = subprocess.run(["/bin/bash", str(ROOT / "scripts/run-py.sh"), "ax-tool.py", "access"], env=env, capture_output=True, text=True)
         self.assertNotIn("설치해야 합니다", r.stdout, r.stderr); self.assertEqual(r.stdout.count("로그인이 필요합니다"), 2, r.stdout)
         # 셸마다 source 한 파일의 위치를 아는 방법이 다르다. 원래 PATH 가 앞에 남아 Aside 의 Node 가 먼저 잡힌다
@@ -436,7 +462,9 @@ sys.exit(0)
         self.run_tool("answer", "yes")
         hook = lambda d: self.run_tool("hook", inp=json.dumps({"cwd": str(d)}))
         p = self.make("old", {"app.py": "import flask"}); before = sorted(x.name for x in p.iterdir())
-        c, o = hook(p); self.assertEqual(c, 0); self.assertIn("Python → TypeScript", o); self.assertIn("Railway", o)
+        c, o = hook(p); self.assertEqual(c, 0); self.assertIn("Python → TypeScript", o); self.assertNotIn("Railway", o); self.assertNotIn("연결", o)
+        ok = self.created(); self.assertEqual(hook(ok), (0, ""))      # 일반 사용자는 배포하지 않으므로 연결 기록이 없어도 알리지 않는다
+        self.run_tool("role", "deployer"); self.assertIn("Railway", hook(ok)[1]); self.assertIn("Railway", hook(p)[1])
         self.assertEqual(hook(p), (0, "")); self.assertEqual(sorted(x.name for x in p.iterdir()), before)
         self.assertEqual(hook(self.make("docs", {"a.txt": "x"})), (0, ""))
         g = self.make("repo", {"app.py": "x"}); subprocess.run(["git", "init", "-q"], cwd=g); subprocess.run(["git", "remote", "add", "origin", "https://example.com/x"], cwd=g)
@@ -444,7 +472,7 @@ sys.exit(0)
         # 저장만 한 도구는 전환할 때까지 계속 알리고, 조직의 다른 저장소에는 끼어들지 않는다
         self.env["AX_GITHUB_ORG"] = "test-org"; link = lambda repo: subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/test-org/%s.git" % repo], cwd=g)
         link("other-repo"); self.assertEqual(hook(g), (0, "")); link("ax-old-orders"); self.assertIn("Python → TypeScript", hook(g)[1])
-        ok = self.created(); self.link(ok); self.assertEqual(hook(ok), (0, ""))
+        self.link(ok); self.assertEqual(hook(ok), (0, ""))
         subprocess.run(["git", "init", "-q"], cwd=ok); subprocess.run(["git", "remote", "add", "origin", "https://github.com/test-org/ax-old-orders.git"], cwd=ok); self.assertEqual(hook(ok / "web"), (0, ""))
         self.assertEqual(self.run_tool("hook", inp="not json")[0], 0)
 

@@ -9,7 +9,8 @@
   ax-tool.py deploy <폴더> --service <이름>          표준 점검, 타입 검사, 테스트를 통과하면 Railway 에 올리고 끝날 때까지 기다린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
   ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다)
-  ax-tool.py access                                  GitHub 와 Railway 에 회사 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
+  ax-tool.py access                                  배포 담당자용 컴퓨터인지, 필요한 곳에 회사 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
+  ax-tool.py role <deployer|member>                  이 컴퓨터를 배포 담당자용(deployer)이나 일반 사용자용(member)으로 정한다. 정하지 않으면 일반 사용자용이다
   ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
@@ -24,6 +25,7 @@ RAILWAY_CONFIG = pathlib.Path(os.environ.get("AX_RAILWAY_CONFIG", str(HOME / ".r
 NOTICE = pathlib.Path(os.environ.get("AX_NOTICE_FILE", str(HOME / ".ax" / "notice.json")))
 NOTICE_DAYS = 7
 START = pathlib.Path(os.environ.get("AX_START_FILE", str(HOME / ".ax" / "start.json")))
+ROLE = pathlib.Path(os.environ.get("AX_ROLE_FILE", str(HOME / ".ax" / "role.json")))
 WORKSPACE = os.environ.get("AX_RAILWAY_WORKSPACE", "developerrizz's Projects")   # 도구를 올리는 Railway 작업 공간. 다른 곳에는 올리지 않는다
 ORG = os.environ.get("AX_GITHUB_ORG", "Glowup-Rizz-Official")   # 도구 소스를 저장하는 조직(플러그인 저장소의 조직과 다르다)
 MARKERS = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile", "app.py", "main.py", "go.mod", "pom.xml", "build.gradle",
@@ -57,6 +59,9 @@ def load_json(p): return load_text(read(p, 5_000_000))
 def save_state(p, v):
     try: p.parent.mkdir(parents=True, exist_ok=True); p.write_text(json.dumps(v), encoding="utf-8"); return True
     except OSError: return False
+
+
+def is_deployer(): return load_json(ROLE).get("role") == "deployer"
 
 
 def run(args, cwd=None, inp=None, timeout=60):
@@ -169,10 +174,11 @@ def railway_link(d):
 
 def railway_state(d, offline):
     r = {"linked": False, "deployed": None, "status": None, "project": None, "domains": [], "open_to_anyone": None, "supabase": None, "note": ""}
-    if ASIDE_GUARD: r["linked"] = None; r["note"] = "Aside 권한이 '확인받기'라 확인하지 못했습니다. 배포 상태까지 보려면 '모두 허용'으로 바꾸고 다시 점검하세요. 끝나면 '확인받기'로 되돌리세요"; return r
+    if ASIDE_GUARD: r["linked"] = None; r["note"] = "Aside 권한이 '확인받기'라 확인하지 못했습니다. 일반 사용자는 그대로 두면 됩니다. 배포 담당자가 배포 상태까지 보려면 '모두 허용'으로 바꾸고 다시 점검한 뒤 '확인받기'로 되돌리세요"; return r
     link = railway_link(d)
     if link: r["linked"] = True; r["project"] = link[1].get("name")
     if offline: return r
+    if not is_deployer(): r["note"] = "일반 사용자용 컴퓨터라 배포 여부는 확인하지 않았습니다. 전환한 도구를 배포했다면 주소가 docs/RUNBOOK.md 에 있습니다"; return r
     if not shutil.which("railway"): r["note"] = "Railway 명령 도구가 없어 배포 여부를 직접 확인하지 못했습니다"; return r
     if run(["railway", "whoami"])[0] != 0: r["note"] = "Railway 로그인이 필요해 배포 여부를 직접 확인하지 못했습니다"; return r
     if not link: r["deployed"] = False; r["note"] = "이 폴더는 Railway 와 연결돼 있지 않습니다(다른 컴퓨터나 GitHub 로 배포했을 수 있으니 직원에게 묻기)"; return r
@@ -706,8 +712,12 @@ def railway_access():
 
 
 def cmd_access():
-    rows = [("GitHub 조직 " + ORG, *github_access()), ("Railway 작업 공간 " + WORKSPACE, *railway_access()),
-            ("Supabase 조직 " + SUPABASE_ORG, "browser", "명령으로 볼 수 없습니다. https://supabase.com/dashboard 의 조직 목록에서 확인하세요")]
+    rows = [("GitHub 조직 " + ORG, *github_access())]
+    if is_deployer():
+        print("이 컴퓨터: 배포 담당자용")
+        rows += [("Railway 작업 공간 " + WORKSPACE, *railway_access()),
+                 ("Supabase 조직 " + SUPABASE_ORG, "browser", "명령으로 볼 수 없습니다. https://supabase.com/dashboard 의 조직 목록에서 확인하세요")]
+    else: print("이 컴퓨터: 일반 사용자용(배포는 배포 담당자가 합니다. Railway 와 Supabase 는 설치하거나 로그인하지 않습니다. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 설치 글로 이 컴퓨터를 준비하세요)")
     mark = {"ok": "됨", "todo": "할 일", "other": "다른 계정", "unknown": "확인 못 함", "browser": "화면에서 확인"}
     for name, state, note in rows: print(" - [%s] %s: %s" % (mark[state], name, note))
     return 0 if all(r[1] in ("ok", "browser") for r in rows) else 1
@@ -733,6 +743,13 @@ def cmd_install_gh():
     code, out = run([str(target), "--version"])
     if code != 0: die("설치했지만 실행되지 않습니다: %s" % target)
     print("설치했습니다: %s (%s)" % (target, out.splitlines()[0])); return 0
+
+
+# ---------- 배포 담당자와 일반 사용자
+def cmd_role(r):
+    if r not in ("deployer", "member"): die("deployer(배포 담당자) 또는 member(일반 사용자)로 적으세요")
+    if not save_state(ROLE, {"role": r}): die("기록하지 못했습니다: %s" % ROLE)
+    print("이 컴퓨터를 %s으로 정했습니다" % ("배포 담당자용" if r == "deployer" else "일반 사용자용")); return 0
 
 
 # ---------- 첫 질문
@@ -764,14 +781,15 @@ def cmd_hook():
     # 원격 저장소가 있는 개발팀 프로젝트에는 끼어들지 않는다. 전환 전에 저장만 한 도구는 계속 알린다
     if not ours and run(["git", "remote"], cwd=d, timeout=5)[1].strip() and not ((d / ".git").exists() and saved_name(d)): return 0
     s = stack_state(d); link = railway_link(d)
-    if s["level"] == "ok" and link: return 0
-    lines = s["convert"] + s["adjust"] + ([] if link else ["이 컴퓨터에서 Railway 에 연결된 기록이 없음"])
+    unlinked = is_deployer() and not link
+    if s["level"] == "ok" and not unlinked: return 0
+    lines = s["convert"] + s["adjust"] + (["이 컴퓨터에서 Railway 에 연결된 기록이 없음"] if unlinked else [])
     key, sig = str(d), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
     seen = load_json(NOTICE); prev = seen.get(key) or {}
     if prev.get("sig") == sig and time.time() - prev.get("at", 0) < NOTICE_DAYS * 86400: return 0
     seen[key] = {"sig": sig, "at": int(time.time())}
     save_state(NOTICE, seen)
-    print("[AX 도구 점검] 지금 폴더의 도구(%s)가 회사 표준과 다르거나 아직 연결되지 않았습니다:" % d.name)
+    print("[AX 도구 점검] 지금 폴더의 도구(%s)에 할 일이 남았습니다:" % d.name)
     for x in lines: print("- " + x)
     print("첫 답변에서 사용자의 요청에 먼저 답한 뒤, 이 내용을 쉬운 말로 한 번 알리고 ax-start 스킬로 이어서 진행하자고 하세요. 나중에 도구를 하나로 합치기 위해 꼭 필요한 작업이라고 설명하세요.")
     return 0
@@ -802,13 +820,14 @@ def main(argv):
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
-    if ASIDE_GUARD and c in ("access", "install-gh", "save", "env-push", "deploy"):
+    if ASIDE_GUARD and c in ("access", "role", "install-gh", "save", "env-push", "deploy"):
         die("Aside 권한이 '확인받기'라 GitHub 와 Railway 를 쓸 수 없습니다. 이 작업의 권한을 '모두 허용'으로 바꾼 뒤 다시 하세요. 프로그램이 없다는 뜻이 아니니 새로 설치하지 마세요. '모두 허용'에서는 묻지 않고 모든 파일을 고칠 수 있으니 끝나면 '확인받기'로 되돌리세요")
     if c == "access" and not a: return cmd_access()
     if c == "install-gh" and not a: return cmd_install_gh()
     if len(a) != 1: print(__doc__); return 2
     if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])
+    if c == "role": return cmd_role(a[0])
     d = folder(a[0])
     if c == "save": return cmd_save(d, name, message)
     if c == "check": return cmd_check(d, as_json, offline)
@@ -816,6 +835,7 @@ def main(argv):
     if c == "env-check": return cmd_env_check(d)
     if c == "env-encode": return cmd_env_encode(d, keep)
     if c in ("env-push", "deploy"):
+        if not is_deployer(): die("배포 담당자용 컴퓨터가 아니어서 배포하지 않습니다. ax-deploy 스킬의 '배포 요청하기'대로 배포 담당자에게 보낼 글을 만드세요. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 설치 글로 이 컴퓨터를 먼저 준비하세요")
         if not service: die("--service <Railway 서비스 이름>이 필요합니다")
         return cmd_env_push(d, service) if c == "env-push" else cmd_deploy(d, service)
     if c == "verify":
