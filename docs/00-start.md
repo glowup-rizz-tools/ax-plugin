@@ -4,8 +4,8 @@
 
 (여기부터는 Claude에게 주는 지시입니다. 사용자에게 읽어 주지 말고 실행하세요. 쉬운 우리말로 짧게 말하고, 질문은 한 번에 하나만 하세요.)
 
-1. `ax-agent-kit` 플러그인이 있는지, 버전이 0.9.6 이상인지 확인합니다. 없거나 낮으면 사용자에게 아래를 한 줄씩 입력하게 하고, 끝나면 Claude Code를 다시 시작하게 합니다.
+1. `ax-agent-kit` 플러그인이 있는지, 버전이 0.9.7 이상인지 확인합니다. 없거나 낮으면 사용자에게 아래를 한 줄씩 입력하게 하고, 끝나면 Claude Code를 다시 시작하게 합니다.
    - 처음 설치: `/plugin marketplace add glowup-rizz-tools/ax-plugin` → `/plugin install ax-agent-kit@ax-agent-kit`
    - 업데이트: `/plugin marketplace update ax-agent-kit` → `/plugin`에서 `ax-agent-kit` 업데이트
-2. `ax-start` 스킬을 실행합니다. 만들어 둔 도구가 있는지 묻고, 있으면 점검, 전환(`ax-convert`), 저장소 저장(`ax-save`), DB와 앱 배포(`ax-deploy`)로 이어 갑니다. 새 도구를 만들고 싶다고 하면 `ax-design`으로 가서 만듭니다. 둘 다 아니면 더 묻지 않고 응원하고 끝냅니다.
+2. `ax-start` 스킬을 실행합니다. 만들어 둔 도구가 있는지 묻고, 있으면 점검, 전환(`ax-convert`), 저장소 저장(`ax-save`), 배포(`ax-deploy`)로 이어 갑니다. 일반 사용자의 컴퓨터에서는 배포하지 않고 배포 담당자에게 보낼 요청 글을 만듭니다. 새 도구를 만들고 싶다고 하면 `ax-design`으로 가서 만듭니다. 둘 다 아니면 더 묻지 않고 응원하고 끝냅니다.
 3. 로그인·비밀번호 입력·결제는 사용자가 직접 합니다. 비밀번호나 DB 주소를 대화에 붙여 넣게 하지 않습니다.

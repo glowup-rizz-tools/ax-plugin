@@ -13,10 +13,11 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 1. `ax-tool.py access`. Aside 권한을 바꾸라고 나오면 프로그램을 설치하지 말고 직원에게 바꿔 달라고 한 뒤 다시 실행한다.
 2. `git --version`. 없으면 Mac은 `xcode-select --install`을 실행하고 뜨는 창에서 "설치"를 누르게 한다. Windows는 https://git-scm.com 에서 설치하게 한다.
 3. `gh --version`. 없으면 Mac은 묻지 않고 `ax-tool.py install-gh`로 설치한다. 그 뒤로는 Claude Code에서도 터미널 명령 맨 앞에 `. "${CLAUDE_PLUGIN_ROOT}/scripts/env.sh" && `를 붙인다. Windows는 `winget install --id GitHub.cli`를 실행한다.
-4. GitHub에 로그인이 필요하다고 나오면 `gh auth login --web`을 실행하고 직원이 브라우저에서 직접 로그인하게 한다. **팀장에게 받은 회사 계정**을 쓰고 새로 가입하지 않는다.
+4. GitHub에 로그인이 필요하다고 나오면 `gh auth login --hostname github.com --git-protocol https --web`을 백그라운드로 실행한다. 출력에 나온 일회용 코드와 https://github.com/login/device 주소를 직원에게 보여 주고, 직원이 브라우저에서 직접 로그인하게 한다. **팀장에게 받은 회사 계정**을 쓰고 새로 가입하지 않는다.
 5. GitHub가 "다른 계정"으로 나오면 `ax-start` 2단계대로 회사 계정으로 다시 로그인하게 한다. 개인 계정에 대신 올리지 않는다.
 
 ## 2. 저장
+이미 저장한 도구는 고치기 전에 도구 폴더에서 `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' pull --ff-only`로 배포 담당자가 남긴 기록을 먼저 받는다.
 묻지 않고 저장한다. **처음 저장할 때**는 어디에 저장하는지 먼저 알린다: "회사 보관함 `Glowup-Rizz-Official/<도구 이름>`에 비공개로 저장합니다."
 직원이 다른 조직을 말하면 저장하지 말고 개발팀에 확인하게 한다.
 
@@ -48,4 +49,4 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 검사를 피하려고 `git push`나 `gh repo create`를 직접 실행하지 않는다.
 
 ## 4. 마무리
-저장소 주소를 알린다. 표준 도구인데 아직 배포하지 않았다면 `ax-deploy`로 이어 간다. 표준이 아닌 도구는 "나중에 도구를 하나로 합치기 위해 꼭 필요한 작업"이라고 알리고 `ax-convert`로 이어 간다. 직원이 지금은 어렵다고 하면 멈추고, 안 해도 된다고 안내하지 않는다.
+저장소 주소를 알린다. 표준 도구인데 아직 배포하지 않았거나 고친 내용을 배포해야 하면 `ax-deploy`로 이어 간다. 일반 사용자용 컴퓨터면 거기서 배포 요청 글을 만든다. 표준이 아닌 도구는 "나중에 도구를 하나로 합치기 위해 꼭 필요한 작업"이라고 알리고 `ax-convert`로 이어 간다. 직원이 지금은 어렵다고 하면 멈추고, 안 해도 된다고 안내하지 않는다.

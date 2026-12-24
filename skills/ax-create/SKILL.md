@@ -29,7 +29,7 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 지킬 것(말하지 않고 따른다):
 - 코드는 템플릿의 구조·기술(TypeScript, 계층 구조)을 그대로 따라 쓴다. 다른 기술로 바꾸자는 제안을 먼저 하지 않는다.
 - 화면은 `web/`의 폴더 구조를 그대로 따른다. 새 화면은 "다루는 대상(`entities`) → 사용자 행동(`features`) → 화면 한 장(`pages`) → 주소 연결(`app/routes.tsx`)" 순서로 만든다(`standards/04-frontend.md`). 다른 프로그램만 부르는 도구여도 `web/`을 지우지 않고 첫 화면에 도구 설명만 둔다.
-- 데이터를 저장하는 기능은 템플릿의 저장소 계층(`server/repositories/`, `DATABASE_URL`, `db/migrations/`)을 따라 만든다. 표 구조는 `standards/05-database.md`를 지킨다. DB 주소를 넣기 전에는 연습용 내장 DB라 끄면 사라지므로, 실제 업무 데이터를 넣기 전에 `ax-deploy`로 Supabase를 연결한다. 기존 마이그레이션 파일은 고치지 말고 새 번호 파일을 추가한다.
+- 데이터를 저장하는 기능은 템플릿의 저장소 계층(`server/repositories/`, `DATABASE_URL`, `db/migrations/`)을 따라 만든다. 표 구조는 `standards/05-database.md`를 지킨다. DB 주소를 넣기 전에는 연습용 내장 DB라 끄면 사라지므로, 실제 업무 데이터는 `ax-deploy`로 배포한 뒤에 넣는다(일반 사용자는 배포 담당자에게 요청한다). 기존 마이그레이션 파일은 고치지 말고 새 번호 파일을 추가한다.
 - `platform/`(회사 로그인 관문)·`Dockerfile`은 고치지 않는다. 로그인 기능을 따로 만들지 않는다. 앱에서 쓰는 사람을 알아야 하면 `server/http/user.ts`를 쓴다.
 - 민감한 데이터·비밀값(비밀번호, 키)은 폴더에 넣지 않고, 개발 중에는 샘플 데이터만 쓴다.
 - `scripts/check-standards.mjs`를 느슨하게 고치지 않는다.
