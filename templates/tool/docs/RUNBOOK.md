@@ -5,10 +5,10 @@
   - 403 "권한이 없습니다": 입장 권한이 없는 사람 / 503 "설정되지 않아": `LOGIN_ISSUER`나 도구 주소가 없음 / 503 "로그인 서버를 확인하지 못했습니다": 로그인 서버 장애나 등록 정보 불일치(`railway logs`의 `[로그인]` 줄)
   - 재시작하면 모두 다시 로그인으로 보내지만, 회사 로그인이 남아 있으면 바로 들어온다. 로그인 기록이 메모리에 있으므로 **서버는 한 대만** 띄운다.
 - 실행 방식: 게이트가 3000번에서 요청을 받아 앱(`server/main.ts`, 3001번)에 넘긴다. 화면은 빌드한 `dist/`를 앱이 내보낸다.
-- 배포: `ax-deploy`(표준 점검 → Railway 빌드·배포 → 확인). 되돌리기: Railway 대시보드의 Deployments에서 이전 배포를 Rollback. DB 변경은 되돌아가지 않는다.
+- 배포: `ax-deploy`(표준 점검, 타입 검사, 테스트 → Railway 빌드·배포 → 확인). 되돌리기: Railway 대시보드의 Deployments에서 이전 배포를 Rollback. DB 변경은 되돌아가지 않는다.
 - 주소: (채우기) / Railway 프로젝트·서비스: (채우기) / Supabase 프로젝트: (채우기)
 - 백업: (채우기. Supabase 무료 요금제는 자동 백업이 없다)
-- 장애 시 확인: `/healthz`, `railway logs`, `npm run db:check`, Supabase 프로젝트가 멈췄는지
+- 장애 시 확인: `/healthz`, `railway logs`, `pnpm run db:check`, Supabase 프로젝트가 멈췄는지
 - 담당자 연락: `OWNERS`
 - 알려진 제한: (채우기)
 

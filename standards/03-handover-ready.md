@@ -12,7 +12,7 @@
 | `docs/RUNBOOK.md` | 건강 검사, 배포·되돌리기, 장애 시 확인, 담당자 연락, 알려진 제한 | R1 |
 | `CHANGELOG.md` | 변경 이력(무엇을·왜) | R1 |
 | 환경 변수 예시 파일 | 이름만, 값 없음 | R1·R8 |
-| `package-lock.json`, `tsconfig.json`, `Dockerfile` | 재현 가능한 빌드 | R1 |
+| `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig.json`, `Dockerfile` | 재현 가능한 빌드 | R1 |
 | `test/` | 테스트 1개 이상 | R7 |
 
 ## 인계 때 하는 일(`ax-handover`)

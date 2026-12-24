@@ -11,8 +11,10 @@ const exists = (p) => fs.existsSync(path.join(root, p));
 const isScreen = exists('web');
 
 // R1 필수 파일(인계 가능 구조)
-for (const f of ['README.md', 'OWNERS', 'ax-tool.json', 'CHANGELOG.md', '.env.example', 'Dockerfile', 'tsconfig.json', 'docs/ARCHITECTURE.md', 'docs/RUNBOOK.md', 'package-lock.json'])
+for (const f of ['README.md', 'OWNERS', 'ax-tool.json', 'CHANGELOG.md', '.env.example', 'Dockerfile', 'tsconfig.json', 'docs/ARCHITECTURE.md', 'docs/RUNBOOK.md', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'])
   if (!exists(f)) bad('R1', `필수 파일이 없습니다: ${f}`);
+for (const f of ['package-lock.json', 'yarn.lock'])
+  if (exists(f)) bad('R1', `패키지 관리는 pnpm 을 씁니다. pnpm-lock.yaml 만 남기고 지우세요: ${f}`);
 
 // R2 도구 메타데이터
 let meta = null;
@@ -38,27 +40,33 @@ if (exists('OWNERS')) {
 const OTHER_STACK = /^(next|nuxt|vue|svelte|@sveltejs\/kit|@angular\/core|jquery|react-scripts|fastify|koa|@nestjs\/core|axios|swr|redux|@reduxjs\/toolkit|formik|mysql2?|mongodb|mongoose|sqlite3|better-sqlite3|firebase|firebase-admin|@supabase\/supabase-js|prisma|@prisma\/client|typeorm|sequelize|moment|request)$/;
 if (exists('package.json')) {
   const pkg = JSON.parse(read('package.json'));
-  if (!/>=\s*22/.test(pkg.engines?.node ?? '')) bad('R4', 'engines.node는 지원 중인 LTS(>=22)로 지정해야 합니다');
+  const NODE = '>=26 <27', runtime = pkg.devEngines?.runtime;
+  if (pkg.engines?.node !== NODE) bad('R4', `package.json 의 engines.node 는 "${NODE}" 이어야 합니다`);
+  if (runtime?.version !== NODE || runtime?.onFail !== 'error') bad('R4', 'package.json 의 devEngines.runtime 은 표준 틀과 같아야 합니다(다른 버전의 Node.js 로 설치하지 못하게 막습니다)');
+  if (!/^pnpm@12\.\d+\.\d+(\+|$)/.test(pkg.packageManager ?? '')) bad('R4', 'package.json 의 packageManager 는 pnpm@12.30.1 처럼 pnpm 12 의 정확한 버전이어야 합니다');
   for (const s of ['typecheck', 'lint', 'test', 'start']) if (!pkg.scripts?.[s]) bad('R4', `package.json scripts.${s}가 필요합니다`);
   const all = { ...pkg.dependencies, ...pkg.devDependencies };
   for (const [name, ver] of Object.entries(all))
     if (!/^\d+\.\d+\.\d+$/.test(ver)) bad('R4', `${name} 버전은 정확히 고정해야 합니다(^ ~ * latest git 금지): ${ver}`);
   for (const name of ['express', 'typescript', ...(isScreen ? ['react', 'react-router', 'vite', '@tanstack/react-query'] : [])])
     if (!all[name]) bad('R4', `표준 기술이 빠졌습니다: ${name}`);
+  if (parseInt(all.typescript, 10) < 7) bad('R4', `typescript 는 7 이상이어야 합니다: ${all.typescript}`);
   for (const name of Object.keys(all)) if (OTHER_STACK.test(name)) bad('R4', `표준 기술이 아닌 패키지입니다: ${name} (표준 1에서 같은 역할의 기술을 쓰세요)`);
 }
 if (exists('tsconfig.json')) {
-  const ts = JSON.parse(read('tsconfig.json')).compilerOptions ?? {};
-  if (ts.strict !== true) bad('R4', 'tsconfig strict가 켜져 있어야 합니다');
+  let ts = null;
+  try { ts = JSON.parse(read('tsconfig.json')); } catch { bad('R4', 'tsconfig.json 을 읽지 못했습니다. 주석과 끝 쉼표를 지우세요'); }
+  if (ts && ts.compilerOptions?.strict !== true) bad('R4', 'tsconfig strict가 켜져 있어야 합니다');
 }
 
 // R5 컨테이너
 if (exists('Dockerfile')) {
   const d = read('Dockerfile');
-  // 다단계 빌드의 단계 이름(FROM node:22-alpine AS build)은 허용한다. 모든 FROM 줄이 node:22 계열이어야 한다.
+  // 다단계 빌드의 단계 이름(FROM node:26-alpine AS build)은 허용한다. 모든 FROM 줄이 node:26 계열이어야 한다.
   const froms = d.split('\n').filter((l) => /^FROM\s/i.test(l));
-  if (froms.length === 0 || !froms.every((l) => /^FROM\s+node:22(\.\d+)*(-[a-z0-9.]+)?(\s+AS\s+\w+)?\s*$/i.test(l.trim()))) bad('R5', 'Dockerfile 기반 이미지는 node:22 계열(latest 금지)이어야 합니다');
+  if (froms.length === 0 || !froms.every((l) => /^FROM\s+node:26(\.\d+)*(-[a-z0-9.]+)?(\s+AS\s+\w+)?\s*$/i.test(l.trim()))) bad('R5', 'Dockerfile 기반 이미지는 node:26 계열(latest 금지)이어야 합니다');
   if (!/^USER\s+(?!root\b)\S+/m.test(d)) bad('R5', 'Dockerfile에 비루트 USER가 필요합니다');
+  if (/\bnpm (ci|clean-install|i|install)\b(?!\s+(-g|--global)\b)|\byarn\b|package-lock\.json/.test(d.replace(/^\s*#.*$/gm, ''))) bad('R5', 'Dockerfile 이 pnpm 이 아닌 것으로 설치합니다. 표준 틀의 Dockerfile 로 바꾸세요');
   if (/^ADD\s+https?:/m.test(d)) bad('R5', 'Dockerfile에서 원격 ADD 금지');
 }
 

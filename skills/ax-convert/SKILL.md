@@ -5,6 +5,8 @@ description: 이미 만든 도구를 회사 표준 기술(TypeScript, Vite + Rea
 
 # ax-convert — 기존 도구를 표준으로 전환
 
+Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단계 위 폴더>/scripts/env.sh" && `를 붙인다. 플러그인 위치와 설치한 프로그램(gh, railway, pnpm)을 찾아 준다.
+
 시작 전에 `${CLAUDE_PLUGIN_ROOT}/standards/`의 `01-tech-stack.md`, `02-layer-boundaries.md`, **`05-database.md`**, 화면이 있으면 `04-frontend.md`를 읽는다. 직원에게 규칙 목록을 읽어 주지 않는다.
 명령: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-py.sh" ax-tool.py <명령>`
 
@@ -19,14 +21,15 @@ description: 이미 만든 도구를 회사 표준 기술(TypeScript, Vite + Rea
 - 확인하지 못한 것을 "됐다"고 말하지 않는다.
 
 ## 1. 파악
-1. `check <폴더>`로 바꿀 항목을 확인한다. **"전환 필요" 없이 "일부 고쳐야 함"만 나온 도구**(이미 표준 틀로 만든 도구)는 새 폴더 대신 폴더를 복사해 백업하고 그 자리에서 고친다. 예전 AX 틀이면 플러그인 `templates/`의 `platform/`, `Dockerfile`, `scripts/`와 DB 연결(`server/repositories/db.ts`, `server/config.ts`)을 새 틀에서 가져온다. 폴더가 `src/`로 돼 있으면 서버 코드는 `server/`, 화면 코드는 `web/`으로 옮긴다.
+1. `check <폴더>`로 바꿀 항목을 확인한다. **"전환 필요" 없이 "일부 고쳐야 함"만 나온 도구**(이미 표준 틀로 만든 도구)는 새 폴더 대신 폴더를 복사해 백업하고 그 자리에서 고친다. 예전 AX 틀이면 플러그인 `templates/`의 `platform/`, `Dockerfile`, `scripts/`와 DB 연결(`server/repositories/db.ts`, `server/repositories/localDb.ts`, `server/config.ts`)을 새 틀에서 가져오고, `package.json`에 `@electric-sql/pglite`와 `tsx`가 없으면 틀과 같은 버전으로 넣는다. 이 파일들을 시험하는 `test/gate.test.ts`, `test/standards.test.ts`, `test/db.test.ts`도 함께 가져온다. 폴더가 `src/`로 돼 있으면 서버 코드는 `server/`, 화면 코드는 `web/`으로 옮긴다. 점검에 `[R1]`, `[R4]`, `[R5]`가 나오면 `ax-repo`의 "예전 틀을 새 틀에 맞추기"를 따른다.
 2. 코드를 읽고 표로 정리한다: 화면, 버튼·동작, 계산 규칙, 저장하는 데이터, 외부 연결(슬랙, 구글 등), 예약 작업.
 3. 이 표를 새 폴더의 `docs/ARCHITECTURE.md`에 옮길 기능 목록으로 적고, 확인을 기다리지 않고 진행한다. 옮긴 뒤 표의 기능을 하나씩 대조한다.
 4. 다음에 해당하면 알리고 개발팀과 상의한 뒤 진행한다: 주민등록번호·급여·계약·계좌, 결제나 송금, 사람마다 볼 수 있는 범위가 달라야 하는 도구. 회사 로그인만으로는 부족하다.
 5. 이름, 전화번호, 주소 같은 연락처가 있으면 전환은 계속하되, **실제 자료를 넣거나 배포하기 전에** 개발팀에 확인한다. 그때까지는 만든 예시 자료만 쓴다.
 
 ## 2. 새 폴더 만들기
-원본 폴더 **밖**에서 `create <ax-이름> --owner <이메일>`을 실행한다. `ax-tool.json`의 purpose, dept, data_classes, external_connections와 `OWNERS`를 채운다.
+원본 폴더의 **바로 위 폴더**로 옮겨 `create <ax-이름> --owner <이메일>`을 실행한다. 새 폴더가 원본 옆에 생긴다. 원본 폴더의 이름이 이미 그 이름이면 원본은 그대로 두고, 바로 위 폴더에 `전환` 폴더를 만들어 그 안에서 실행한다. `ax-tool.json`의 purpose, dept, data_classes, external_connections와 `OWNERS`를 채운다.
+원본을 이미 `ax-save`로 저장했다면 **같은 이름으로 만들고** 원본의 `.git` 폴더를 새 폴더에 복사한다(`cp -R <원본>/.git <새 폴더>/`). 그래야 같은 저장소에 이어서 저장된다. 그 뒤로 원본 폴더는 저장하지 않는다.
 
 ## 3. DB 설계
 0. 화면만 있는 도구는 `ui-to-db.md` 1~6절로 표와 관계를 정한다. 저장하던 데이터가 일부만 있는 도구도 화면에만 있는 항목은 같은 방법으로 찾는다.
@@ -48,13 +51,13 @@ description: 이미 만든 도구를 회사 표준 기술(TypeScript, Vite + Rea
 - 비밀 설정 파일을 원본에서 열거나 복사하지 않는다. 필요한 이름만 옮기고 값은 직원이 새 `.env.local`에 넣는다.
 - `platform/`, `Dockerfile`, `scripts/check-*.mjs`는 고치지 않는다.
 
-끝나면 새 폴더에서 모두 통과할 때까지 고친다: `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`. 점검 스크립트를 느슨하게 고쳐 통과시키지 않는다.
+끝나면 새 폴더에서 모두 통과할 때까지 고친다: `pnpm install`, `pnpm run typecheck`, `pnpm run lint`, `pnpm test`, `pnpm run build`. 점검 스크립트를 느슨하게 고쳐 통과시키지 않는다.
 
 ## 5. 연결과 데이터 옮기기
-1. `ax-deploy`의 1~3단계(준비, Supabase, 설정 파일)를 진행해 새 DB에 연결한다.
-2. 앱을 한 번 켜고 목록 화면을 열어 표를 만든다. `npm run db:check`로 표가 생겼는지 본다.
+1. `ax-deploy`의 1~3단계(준비, Supabase, 설정 파일)를 진행해 새 DB에 연결한다. GitHub와 Railway는 저장하고 배포할 때 확인한다.
+2. 앱을 한 번 켜고 목록 화면을 열어 표를 만든다. `pnpm run db:check`로 표가 생겼는지 본다.
 3. **원본을 복사해 백업**하고(파일 복사 또는 내보내기) 표마다 행 수와 금액 합계를 적는다. 백업은 도구 폴더 밖에 둔다(함께 배포되지 않게).
-4. 옮기는 스크립트를 새 폴더의 `scripts/import-legacy.mjs`에 만든다. 백업에서 읽고, 한 트랜잭션으로 넣고, 다시 실행해도 중복되지 않게 원래 번호(`id`나 `legacy_id`)로 확인한다. `id`를 직접 넣었으면 마지막에 다음 번호를 맞춘다(`setval`). 원래 시각이 한국 시각인지 확인하고 UTC로 바꾼다.
+4. 옮기는 스크립트를 새 폴더의 `scripts/import-legacy.mjs`에 만든다. 백업에서 읽고(SQLite는 Node.js에 든 `node:sqlite`로 읽고, 옛 DB 드라이버를 `package.json`에 넣지 않는다), 한 트랜잭션으로 넣고, 다시 실행해도 중복되지 않게 원래 번호(`id`나 `legacy_id`)로 확인한다. `id`를 직접 넣었으면 마지막에 다음 번호를 맞춘다(`setval`). 원래 시각이 한국 시각인지 확인하고 UTC로 바꾼다.
 5. 여러 곳에 있던 데이터를 합쳤다면 같은 대상인데 값이 다른 것을 목록으로 만든다. 임의로 고르거나 버리지 않고, 직원에게 업무 말로 묻는다(예: "A상품 가격이 엑셀은 1,000원, 도구는 1,200원입니다. 어느 쪽이 맞나요?").
 6. 실행 전에 직원에게 "백업한 데이터 ○○건을 새 저장 공간에 넣을까요?"라고 확인받는다. 이미 데이터가 있는 표를 비우지 않는다.
    옮길 실제 데이터가 없으면 3~7번을 건너뛰고, 대신 화면에서 저장, 수정, 삭제가 되고 새로 고침해도 남는지 확인한다.

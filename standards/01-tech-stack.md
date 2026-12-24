@@ -1,12 +1,13 @@
 # 표준 1. 기술 스택 규칙
 
-대상: 실무자가 만드는 **모든 업무 도구**. 목적은 나중에 개발팀이 이 도구들을 하나의 앱으로 합칠 때 같은 방식으로 읽고 고치고 운영할 수 있게 하는 것입니다. 자동 점검은 `npm run lint`(`scripts/check-standards.mjs`)가 하고, 통과하지 못하면 `ax-deploy`가 **올리지 않습니다**.
+대상: 실무자가 만드는 **모든 업무 도구**. 목적은 나중에 개발팀이 이 도구들을 하나의 앱으로 합칠 때 같은 방식으로 읽고 고치고 운영할 수 있게 하는 것입니다. 자동 점검은 `pnpm run lint`(`scripts/check-standards.mjs`)가 합니다. 이 점검이나 타입 검사(`pnpm run typecheck`), 테스트(`pnpm test`)를 통과하지 못하면 `ax-deploy`가 **올리지 않습니다**.
 
 ## 기본 스택(승인된 템플릿 기준)
 | 영역 | 표준 | 점검 규칙 |
 |---|---|---|
-| 언어 | TypeScript(strict) | R4: `tsconfig.json`의 `strict: true`, `npm run typecheck` 통과 |
-| 런타임 | Node.js LTS(지원 중인 22 이상) | R4: `engines.node >= 22` |
+| 언어 | **TypeScript 7 이상**(strict) | R4: `typescript` 7 이상, `tsconfig.json`의 `strict: true`. 타입 오류는 `ax-deploy`가 올리기 전에 `pnpm run typecheck`로 확인 |
+| 런타임 | **Node.js 26**(LTS). 다른 버전으로는 설치되지 않는다 | R4: `package.json`의 `engines.node`와 `devEngines.runtime`이 `>=26 <27` |
+| 패키지 관리 | **pnpm 12**. npm, yarn으로 설치하지 않는다 | R1: `package-lock.json`, `yarn.lock`이 있으면 실패. R4: `package.json`의 `packageManager` |
 | 서버 | **Express 5**. API는 `/api` 아래 묶음 하나(`createApiRouter`)로 만든다 | R4: 다른 서버 틀이 있으면 실패. 구조는 [표준 2](02-layer-boundaries.md)(R6) |
 | 화면 | **Vite + React**, 주소 연결은 React Router | R4: Next.js, Vue 등 다른 화면 틀이 있으면 실패. 구조는 [표준 4](04-frontend.md)(R9) |
 | 서버 데이터 | **TanStack Query**. 서버에서 받은 값을 다른 저장소에 복사하지 않는다 | R4 |
@@ -14,7 +15,7 @@
 | 화면 상태 | 부품 안은 `useState`, 검색·필터·쪽 번호는 주소(URL). 멀리 떨어진 화면이 함께 쓰는 값이 실제로 생겼을 때만 **Zustand** | 직접 확인 |
 | DB | PostgreSQL. **Supabase**에 두고 도구마다 전용 schema를 쓴다. Session pooler(5432) 주소로 서버에서만 접속 | 구조는 [표준 5](05-database.md)(R10), 비밀값은 레포에 금지(R8) |
 | 파일 저장 | 기본 틀에 없음. 필요하면 개발팀과 상의(비공개 저장소, 서버를 거쳐 접근) | 라이브러리는 repositories/adapters에서만(R6) |
-| 컨테이너 | Docker, `node:22` 계열 기반, **비루트 USER**, 원격 `ADD` 금지 | R5 |
+| 컨테이너 | Docker, `node:26` 계열 기반, **비루트 USER**, 원격 `ADD` 금지 | R5 |
 | 배포 | **Railway**. 템플릿의 `Dockerfile`로 빌드하고 `ax-deploy`로 올린다 | 접속 잠금(`platform/gate.mjs`)이 없으면 올리지 않는다 |
 
 ## 왜 이 기술인가
@@ -24,9 +25,11 @@
 - 데스크톱 앱이 되어도 **DB에는 서버만 접속합니다.** 앱에 DB 주소를 넣으면 앱을 받은 모두가 DB를 열 수 있습니다.
 
 ## 버전·의존성
-- 지원 중인 LTS만 쓰고 정확한 버전으로 고정합니다. `package.json` 의존성은 `^ ~ * latest git` 금지(R4), `package-lock.json` 필수(R1).
+- 지원 중인 LTS만 쓰고 정확한 버전으로 고정합니다. `package.json` 의존성은 `^ ~ * latest git` 금지(R4), `pnpm-lock.yaml`과 `pnpm-workspace.yaml` 필수(R1).
 - 같은 역할의 다른 기술(Next.js, Vue, Fastify, axios, Redux, Prisma, MySQL 드라이버 등)과 관리가 끝난 패키지(`moment`, `request`)는 쓰지 않습니다(R4). 새 패키지는 필요성·유지 상태·라이선스를 PR 설명에 적습니다.
-- 배포 전에 `npm audit`를 확인하고 high 이상은 고칩니다.
+- 설치할 때 실행되는 패키지 스크립트는 pnpm이 막습니다. 그런 패키지는 `pnpm-workspace.yaml`의 `allowBuilds`에 적어야 설치됩니다. 기본은 `false`이고, 스크립트가 없으면 동작하지 않을 때만 `true`로 둡니다.
+- Node.js 버전은 개발팀이 틀에서 한꺼번에 올립니다. 도구마다 따로 바꾸지 않습니다.
+- 배포 전에 `pnpm audit`를 확인하고 high 이상은 고칩니다.
 
 ## 설정·비밀·로그
 - 환경 변수는 `server/config.ts`에서만 읽습니다(R6). 환경 변수 예시 파일에는 **이름만** 두고 값(비밀)은 두지 않습니다(R1·R8). 실제 값은 저장소에 올라가지 않는 내 컴퓨터의 설정 파일과 Railway 변수에만 둡니다.

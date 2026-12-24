@@ -8,7 +8,7 @@ export function createUserReader(production: boolean): UserReader {
   return (req) => {
     const user = req.get('x-ax-user');
     if (user) return user;
-    // npm run dev 에는 로그인이 없어 정해 둔 이름으로 적는다. 배포 환경에서는 거절한다.
+    // pnpm run dev 에는 로그인이 없어 정해 둔 이름으로 적는다. 배포 환경에서는 거절한다.
     if (!production) return 'local@localhost';
     throw new InputError('로그인한 사람을 확인하지 못했습니다. 화면을 새로 고쳐 주세요', 401);
   };

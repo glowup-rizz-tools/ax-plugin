@@ -136,7 +136,7 @@ CREATE INDEX ix_checklist_item_shoot_schedule_id ON checklist_item (shoot_schedu
 6. 옮긴 뒤 행 수, 금액 합계, 표본 데이터를 원본과 비교한다.
 
 ## 자동 점검
-`npm run lint`의 R10이 `db/migrations/*.sql`에서 다음을 막습니다: 물리 FK, `bigint` 순번이 아닌 `id`, 시간대 없는 `timestamp`, 근사값 타입(`real`, `double precision`, `money`), `ENUM`, 규칙에 맞지 않는 파일 이름.
+`pnpm run lint`의 R10이 `db/migrations/*.sql`에서 다음을 막습니다: 물리 FK, `bigint` 순번이 아닌 `id`, 시간대 없는 `timestamp`, 근사값 타입(`real`, `double precision`, `money`), `ENUM`, 규칙에 맞지 않는 파일 이름.
 `<표>_id` 컬럼이 같은 도구의 표를 가리키면 타입이 `bigint`인지, 관계 주석(`-- 관계: a.b_id -> b.id`, `-- 의미:`, `-- 삭제 정책:`)과 인덱스가 있는지도 확인합니다. 이미 적용한 파일이면 주석과 인덱스를 새 번호 파일에 추가합니다.
 `ax-check`는 표준 틀이 아닌 도구에서도 여러 저장 방식의 혼용, 물리 FK, `uuid`·`int` ID를 찾습니다.
 나머지(이름이 `<표>_id`가 아닌 관계 컬럼, 공통 컬럼, 부모 확인 코드, 표끼리의 중복)는 자동으로 확인하지 않으므로 표를 만들 때와 인계할 때 직접 봅니다.

@@ -4,6 +4,9 @@ description: Adobe Premiere Pro를 Claude로 자동화하기 전 준비를 돕�
 ---
 
 # ax-premiere — Premiere Pro 연결 전 준비
+
+Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단계 위 폴더>/scripts/env.sh" && `를 붙인다. 플러그인 위치와 설치한 프로그램(gh, railway, pnpm)을 찾아 준다.
+
 목적: PD·영상 담당 직원이 Claude로 프리미어 작업을 자동화하기 전에, 이 컴퓨터에 무엇이 있고 무엇이 없는지 확인하고 다음 할 일을 알려 준다. 로그인은 필요 없고 회사 서버와 통신하지 않는다. **이 스킬은 아무것도 설치하거나 바꾸지 않는다.**
 
 ## 순서

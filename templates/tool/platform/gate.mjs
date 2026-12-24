@@ -7,7 +7,7 @@
 // - 로그아웃하면 다시 로그인을 누를 때까지 안내 화면에 머문다. 바로 로그인을 시작하면 회사 로그인이 남아 있을 때 곧장 다시 들어오기 때문이다.
 // - LOGIN_ISSUER 나 도구 주소가 없으면 닫힌 채로 503이다(안전한 쪽).
 // - 앱에는 확인한 회사 이메일을 x-ax-user 헤더로 알린다.
-// 의존성 없음(Node 22 표준 모듈만).
+// 의존성 없음(Node 표준 모듈만).
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';

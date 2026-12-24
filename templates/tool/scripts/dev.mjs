@@ -1,4 +1,4 @@
-// 개발 서버(npm run dev): 화면(Vite)과 서버(Express)를 한 주소에서 함께 띄운다. 배포에는 쓰지 않는다.
+// 개발 서버(pnpm run dev): 화면(Vite)과 서버(Express)를 한 주소에서 함께 띄운다. 배포에는 쓰지 않는다.
 // 화면을 고치면 바로 바뀌고, 서버 코드를 고치면 다시 시작한다(node --watch).
 import http from 'node:http';
 import { createServer } from 'vite';

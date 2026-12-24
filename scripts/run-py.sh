@@ -4,6 +4,7 @@
 # 안내문·훅은 python3 를 직접 쓰지 않고 이 파일을 거친다(Windows에는 python3 라는 명령이 없는 경우가 많다).
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/env.sh"
 . "$here/py-find.sh"
 script="${1:-}"; [ -n "$script" ] || { echo "사용법: bash run-py.sh <파일.py> [인자...]" >&2; exit 2; }
 shift
