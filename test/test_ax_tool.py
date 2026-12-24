@@ -307,19 +307,24 @@ class T(unittest.TestCase):
 import os, sys
 if sys.argv[1] == "auth": sys.exit(1)   # 쓰지 않는 계정 하나만 만료돼도 gh auth status 는 1로 끝난다
 if os.environ.get("FAKE_GH_OUT"): sys.exit(4)
+if "user/teams" in sys.argv: print(os.environ["FAKE_TEAMS"]); sys.exit(0 if "--paginate" in sys.argv and os.environ["FAKE_TEAMS"] != "fail" else 1)
 if sys.argv[2] != "user/memberships/orgs/Glowup-Rizz-Official": sys.exit(9)
 o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else 1)
 """ % sys.executable); gh.chmod(0o755)
-        spaces = lambda *n: json.dumps({"workspaces": [{"id": "1", "name": x} for x in n]}); mine = spaces("me", "developerrizz's Projects"); active = '{"state":"active"}'
-        run = lambda **e: self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e})
+        spaces = lambda *n: json.dumps({"workspaces": [{"id": "1", "name": x} for x in n]}); mine = spaces("me", "developerrizz's Projects"); active = '{"state":"active"}'; staff, team = "Glowup-Rizz-Official/dev", "Glowup-Rizz-Official/dev\nGlowup-Rizz-Official/ax-deployers"
+        run = lambda **e: self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, "FAKE_TEAMS": staff, **e})
         for e in ({}, {"FAKE_LOGGED_OUT": "1"}):      # 일반 사용자에게는 Railway 와 Supabase 로그인을 시키지 않는다
             c, o = run(**e); self.assertEqual(c, 0, o); self.assertIn("일반 사용자용", o.splitlines()[0]); self.assertIn("README", o.splitlines()[0]); self.assertIn("[됨]", o); self.assertNotIn("railway login", o); self.assertNotIn("supabase.com", o)
-        self.assertEqual(run(FAKE_GH_OUT="1")[0], 1)
+        self.assertEqual(run(FAKE_GH_OUT="1")[0], 1); self.assertEqual(run(FAKE_TEAMS="fail")[0], 0)
+        c, o = run(FAKE_TEAMS=team); self.assertEqual(c, 1); self.assertIn("[다른 계정]", o); self.assertIn("개인 계정", o)      # 배포 담당자의 공통 계정이 일반 사용자의 컴퓨터에 남아 있다
+        o = run(FAKE_MEMBER='{"message":"Not Found","status":"404"}')[1]; self.assertIn("개인 계정", o); self.assertNotIn("팀장에게 받은", o)
         self.run_tool("role", "deployer")
         def access(**e):
-            c, o = run(**e); rows = o.splitlines(); self.assertEqual(len(rows), 4, o); self.assertIn("배포 담당자용", rows[0]); return c, *rows[1:]
+            c, o = run(**{"FAKE_TEAMS": team, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 4, o); self.assertIn("배포 담당자용", rows[0]); return c, *rows[1:]
         c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
         for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "수락"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "초대를 요청"),
+                            ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "부서 공통 계정"), ({"FAKE_MEMBER": '{"state":"?"}'}, 1, "[확인 못 함]"), ({"FAKE_TEAMS": "fail"}, 1, "[확인 못 함]"),
+                            ({"FAKE_TEAMS": staff + "\nother/ax-deployers"}, 1, "[다른 계정]"),      # 개인 계정으로는 다른 직원의 저장소를 받을 수 없다
                             ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
                             ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
             got = access(**env); self.assertEqual(got[0], 1, env); self.assertIn(msg, got[i])
@@ -369,6 +374,9 @@ import json, os, subprocess, sys
 a = sys.argv[1:]; st, remotes = %r, %r
 if os.environ.get("FAKE_GH_OUT"): sys.exit(1)
 if a[:2] == ["api", "user"]: print('{"login":"tester","id":7}'); sys.exit(0)
+if a[0] == "api" and "/teams/" in " ".join(a):
+    open(st + ".team", "a").write(" ".join(a) + "\n"); put = "PUT" in a
+    sys.exit(1 if os.environ.get("FAKE_NO_TEAM", "") in (("put", "all") if put else ("all",)) else 0)
 if a[:2] == ["repo", "view"]:
     if not os.path.exists(st): sys.exit(1)
     print(open(st).read()); sys.exit(0)
@@ -391,8 +399,11 @@ sys.exit(0)
         for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("browser-data-localhost-1.json", "{}", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
         c, o = save("--name", "ax-other"); self.assertEqual(c, 1); self.assertIn("ax-tool.json", o)      # 적은 이름을 말없이 무시하지 않는다
-        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("회사 계정", o); self.assertIn("개발팀", o)
-        c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
+        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("초대", o); self.assertIn("개발팀", o)
+        c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o); self.assertNotIn("주의", o)
+        team = pathlib.Path(str(state) + ".team"); self.assertIn("-X PUT orgs/test-org/teams/ax-deployers/repos/test-org/ax-demo-tool -f permission=push", team.read_text())      # 배포 담당자가 받아서 배포하고 기록을 남긴다
+        c, o = save(FAKE_NO_TEAM="put"); self.assertEqual(c, 0, o); self.assertNotIn("주의", o)      # 저장소 관리자가 아니어도 이미 열려 있으면 된다
+        c, o = save(FAKE_NO_TEAM="all"); self.assertEqual(c, 0, o); self.assertIn("배포 담당자가 이 저장소를 열 수 있는지 확인하지 못했습니다", o); self.assertIn("개발팀", o)
         files = g(bare, "ls-tree", "-r", "--name-only", "main").split(); self.assertIn("ax-tool.json", files); self.assertNotIn(".env.local", files)
         self.assertIn("7+tester@users.noreply.github.com", g(bare, "log", "main", "--format=%ae"))
         (p / "README.md").write_text("# 바뀜\n"); c, o = save("--message", "설명 고침"); self.assertEqual(c, 0, o); self.assertEqual(g(bare, "log", "main", "-1", "--format=%s").strip(), "설명 고침")

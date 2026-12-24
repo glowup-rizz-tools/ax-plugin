@@ -9,7 +9,7 @@
   ax-tool.py deploy <폴더> --service <이름>          표준 점검, 타입 검사, 테스트를 통과하면 Railway 에 올리고 끝날 때까지 기다린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
   ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다)
-  ax-tool.py access                                  배포 담당자용 컴퓨터인지, 필요한 곳에 회사 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
+  ax-tool.py access                                  배포 담당자용 컴퓨터인지, 필요한 곳에 맞는 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
   ax-tool.py role <deployer|member>                  이 컴퓨터를 배포 담당자용(deployer)이나 일반 사용자용(member)으로 정한다. 정하지 않으면 일반 사용자용이다
   ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
@@ -28,6 +28,7 @@ START = pathlib.Path(os.environ.get("AX_START_FILE", str(HOME / ".ax" / "start.j
 ROLE = pathlib.Path(os.environ.get("AX_ROLE_FILE", str(HOME / ".ax" / "role.json")))
 WORKSPACE = os.environ.get("AX_RAILWAY_WORKSPACE", "developerrizz's Projects")   # 도구를 올리는 Railway 작업 공간. 다른 곳에는 올리지 않는다
 ORG = os.environ.get("AX_GITHUB_ORG", "Glowup-Rizz-Official")   # 도구 소스를 저장하는 조직(플러그인 저장소의 조직과 다르다)
+TEAM = "ax-deployers"   # 저장한 도구를 받아 배포하는 부서 공통 계정이 든 팀
 MARKERS = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile", "app.py", "main.py", "go.mod", "pom.xml", "build.gradle",
            "build.gradle.kts", "composer.json", "Gemfile", "appsscript.json", ".clasp.json", "index.html")
 SKIP = {"node_modules", "Library", "AppData", "Applications", "venv", "env", "dist", "build", "out", "target", "vendor", "__pycache__", "site-packages"}
@@ -639,6 +640,12 @@ def saved_name(d):
     return m.group(1) if m and re.fullmatch(TOOL_NAME, m.group(1)) else ""
 
 
+def open_to_deployers(repo):
+    """저장소는 만든 사람만 열 수 있으므로 배포 담당자 팀에도 연다. 관리자가 아니라 바꿀 수 없으면 이미 열려 있는지 본다."""
+    path = "orgs/%s/teams/%s/repos/%s" % (ORG, TEAM, repo)
+    return run(["gh", "api", "-X", "PUT", path, "-f", "permission=push"])[0] == 0 or run(["gh", "api", path])[0] == 0
+
+
 def cmd_save(d, name, message):
     if not shutil.which("git"): die("Git 이 없습니다")
     home = HOME.resolve()
@@ -674,10 +681,11 @@ def cmd_save(d, name, message):
     if git(d, "status", "--porcelain")[1].strip():
         if git(d, "add", "-A")[0] != 0 or git(d, "commit", "-q", "-m", message or "도구 저장: " + tool)[0] != 0: die("변경 내용을 기록하지 못했습니다")
     if not exists and run(["gh", "repo", "create", repo, "--private", "--source", ".", "--remote", "origin"], cwd=d)[0] != 0:
-        die("회사 조직(%s)에 저장소를 만들지 못했습니다. 팀장에게 받은 회사 계정으로 로그인했는지 확인하세요(access 명령). access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
+        die("회사 조직(%s)에 저장소를 만들지 못했습니다. 회사 조직의 초대를 수락한 계정으로 로그인했는지 확인하세요(access 명령). access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
     if git(d, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "-q", "-u", "origin", "HEAD", timeout=300)[0] != 0:
         die("저장소에 올리지 못했습니다. 다른 곳에서 먼저 바뀐 내용이 있거나 권한이 없을 수 있습니다. 강제로 덮어쓰지 마세요")
     print("저장했습니다(비공개): https://github.com/" + repo, flush=True)
+    if not open_to_deployers(repo): print("주의: 저장은 됐지만 배포 담당자가 이 저장소를 열 수 있는지 확인하지 못했습니다. 다시 저장해 보고, 또 나오면 개발팀에 '%s 저장소에 %s 팀의 쓰기 권한을 넣어 주세요'라고 요청하세요" % (repo, TEAM))
     code, out = run_checker(d) if standard else (None, "")
     if not standard: bad = ["회사 표준 도구가 아닙니다. 배포하려면 먼저 ax-convert 로 전환하세요"]
     elif code is None: bad = ["표준 점검을 하지 못했습니다. Node.js 26 이 필요합니다"]
@@ -686,8 +694,7 @@ def cmd_save(d, name, message):
     return 0
 
 
-# ---------- 회사 계정 확인
-OTHER_ACCOUNT = "회사 공간이 보이지 않습니다. 개인 계정이면 팀장에게 받은 회사 계정으로 다시 로그인하세요. 이미 회사 계정이면 다시 로그인해도 같으니 개발팀에 이 계정의 초대를 요청하세요"
+# ---------- 계정 확인
 SUPABASE_ORG = "DevloperRizz"   # 화면에 나오는 철자 그대로다
 
 
@@ -696,9 +703,14 @@ def github_access():
     code, out = run(["gh", "api", "user/memberships/orgs/" + ORG])
     m = load_text(out)
     if code == 4 or str(m.get("status")) == "401": return "todo", "로그인이 필요합니다(gh auth login --web)"
-    if code == 0 and m.get("state") == "active": return "ok", "회사 계정입니다"
+    if code == 0 and m.get("state") == "active":
+        code, out = run(["gh", "api", "--paginate", "user/teams", "--jq", '.[] | .organization.login + "/" + .slug'])
+        if not is_deployer():
+            if code != 0 or "%s/%s" % (ORG, TEAM) not in out.split(): return "ok", "회사 조직의 멤버입니다"
+            return "other", "배포 담당자만 쓰는 부서 공통 계정입니다. 회사 이메일로 가입한 개인 계정으로 다시 로그인하세요. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 글로 이 컴퓨터를 준비하세요"
+        if code == 0: return ("ok", "배포 담당자 팀의 계정입니다") if "%s/%s" % (ORG, TEAM) in out.split() else ("other", "배포 담당자 팀(%s)에 없는 계정이라 다른 직원의 도구를 받을 수 없습니다. 개인 계정이면 부서 공통 계정으로 다시 로그인하세요. 이미 공통 계정이면 개발팀에 이 계정을 팀에 넣어 달라고 요청하세요" % TEAM)
     if code == 0 and m.get("state") == "pending": return "todo", "초대가 와 있습니다. https://github.com/orgs/%s/invitation 에서 수락하세요" % ORG
-    if code == 0 or str(m.get("status")) == "404": return "other", OTHER_ACCOUNT
+    if str(m.get("status")) == "404": return "other", "회사 조직에 초대되지 않은 계정입니다. %s으로 로그인했는지 보고, 맞으면 그 이메일로 온 초대를 수락하세요. 초대가 없으면 개발팀에 가입한 이메일을 알려 초대를 요청하세요" % ("부서 공통 계정" if is_deployer() else "회사 이메일로 가입한 개인 계정")
     return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
 
 
@@ -708,7 +720,7 @@ def railway_access():
     if code != 0: return "todo", "로그인이 필요합니다(railway login)"
     spaces = load_text(out).get("workspaces")
     if not isinstance(spaces, list): return "unknown", "확인하지 못했습니다. Railway 명령 도구를 업데이트한 뒤 다시 하세요"
-    return ("ok", "회사 계정입니다") if any(isinstance(w, dict) and w.get("name") == WORKSPACE for w in spaces) else ("other", OTHER_ACCOUNT)
+    return ("ok", "회사 작업 공간이 보입니다") if any(isinstance(w, dict) and w.get("name") == WORKSPACE for w in spaces) else ("other", "회사 작업 공간이 보이지 않습니다. 개인 계정이면 부서 공통 계정으로 다시 로그인하세요. 이미 공통 계정이면 다시 로그인해도 같으니 개발팀에 이 계정의 초대를 요청하세요")
 
 
 def cmd_access():
