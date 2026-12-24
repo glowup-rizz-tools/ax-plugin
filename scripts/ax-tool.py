@@ -5,12 +5,13 @@
   ax-tool.py env-init <폴더>                         .env.local 을 준비한다(로그인 서버와 DB 주소 칸은 비워 둔다)
   ax-tool.py env-check <폴더>                        .env.local 이 채워졌는지, DB 주소 종류가 맞는지 본다
   ax-tool.py env-encode <폴더> [--keep-brackets]     DB 비밀번호에 든 기호를 주소에 쓸 수 있게 바꾼다(@ → %40). 여러 번 실행해도 같다
-  ax-tool.py env-push <폴더> --service <이름>        .env.local 의 값을 Railway 변수로 넣는다
-  ax-tool.py deploy <폴더> --service <이름>          표준 점검, 타입 검사, 테스트를 통과하면 Railway 에 올리고 끝날 때까지 기다린다
+  ax-tool.py env-push <폴더> --service <이름>        (개발팀) .env.local 의 값을 Railway 변수로 넣는다
+  ax-tool.py deploy <폴더> --service <이름>          (개발팀) 자동 배포를 쓸 수 없을 때 이 컴퓨터에서 바로 Railway 에 올린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
-  ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다)
-  ax-tool.py access                                  배포 담당자용 컴퓨터인지, 필요한 곳에 맞는 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
-  ax-tool.py role <deployer|member>                  이 컴퓨터를 배포 담당자용(deployer)이나 일반 사용자용(member)으로 정한다. 정하지 않으면 일반 사용자용이다
+  ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다. 배포된 도구는 바뀌지 않는다)
+  ax-tool.py merge <폴더> [--message <설명>] [--with-others]         저장하고 검사를 통과하면 main 에 합친다. 자동 배포가 연결돼 있으면 배포가 끝날 때까지 보고, 처음이면 개발팀에 연결을 요청한다
+  ax-tool.py access                                  직원용 컴퓨터인지, 필요한 곳에 맞는 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
+  ax-tool.py role <developer|member>                 이 컴퓨터를 개발팀용(developer)이나 직원용(member)으로 정한다. 정하지 않으면 직원용이다
   ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
@@ -28,7 +29,9 @@ START = pathlib.Path(os.environ.get("AX_START_FILE", str(HOME / ".ax" / "start.j
 ROLE = pathlib.Path(os.environ.get("AX_ROLE_FILE", str(HOME / ".ax" / "role.json")))
 WORKSPACE = os.environ.get("AX_RAILWAY_WORKSPACE", "developerrizz's Projects")   # 도구를 올리는 Railway 작업 공간. 다른 곳에는 올리지 않는다
 ORG = os.environ.get("AX_GITHUB_ORG", "Glowup-Rizz-Official")   # 도구 소스를 저장하는 조직(플러그인 저장소의 조직과 다르다)
-TEAM = "ax-deployers"   # 저장한 도구를 받아 배포하는 부서 공통 계정이 든 팀
+DEV_TEAM = "dev"        # 자동 배포 연결 요청을 받는 팀
+WORK = "work"           # 저장하는 브랜치. main 은 배포되므로 merge 명령으로만 바꾼다
+AUTO_DEPLOY = ".github/workflows/ax-deploy.yml"   # 개발팀이 자동 배포를 연결하면서 도구에 넣는 파일
 MARKERS = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile", "app.py", "main.py", "go.mod", "pom.xml", "build.gradle",
            "build.gradle.kts", "composer.json", "Gemfile", "appsscript.json", ".clasp.json", "index.html")
 SKIP = {"node_modules", "Library", "AppData", "Applications", "venv", "env", "dist", "build", "out", "target", "vendor", "__pycache__", "site-packages"}
@@ -62,7 +65,7 @@ def save_state(p, v):
     except OSError: return False
 
 
-def is_deployer(): return load_json(ROLE).get("role") == "deployer"
+def is_developer(): return load_json(ROLE).get("role") == "developer"
 
 
 def run(args, cwd=None, inp=None, timeout=60):
@@ -175,11 +178,11 @@ def railway_link(d):
 
 def railway_state(d, offline):
     r = {"linked": False, "deployed": None, "status": None, "project": None, "domains": [], "open_to_anyone": None, "supabase": None, "note": ""}
-    if ASIDE_GUARD: r["linked"] = None; r["note"] = "Aside 권한이 '확인받기'라 확인하지 못했습니다. 일반 사용자는 그대로 두면 됩니다. 배포 담당자가 배포 상태까지 보려면 '모두 허용'으로 바꾸고 다시 점검한 뒤 '확인받기'로 되돌리세요"; return r
+    if ASIDE_GUARD: r["linked"] = None; r["note"] = "Aside 권한이 '확인받기'라 확인하지 못했습니다. 직원은 그대로 두면 됩니다. 개발팀이 배포 상태까지 보려면 '모두 허용'으로 바꾸고 다시 점검한 뒤 '확인받기'로 되돌리세요"; return r
     link = railway_link(d)
     if link: r["linked"] = True; r["project"] = link[1].get("name")
     if offline: return r
-    if not is_deployer(): r["note"] = "일반 사용자용 컴퓨터라 배포 여부는 확인하지 않았습니다. 전환한 도구를 배포했다면 주소가 docs/RUNBOOK.md 에 있습니다"; return r
+    if not is_developer(): r["note"] = "직원용 컴퓨터라 배포 여부는 확인하지 않았습니다. 전환한 도구를 배포했다면 주소가 docs/RUNBOOK.md 에 있습니다"; return r
     if not shutil.which("railway"): r["note"] = "Railway 명령 도구가 없어 배포 여부를 직접 확인하지 못했습니다"; return r
     if run(["railway", "whoami"])[0] != 0: r["note"] = "Railway 로그인이 필요해 배포 여부를 직접 확인하지 못했습니다"; return r
     if not link: r["deployed"] = False; r["note"] = "이 폴더는 Railway 와 연결돼 있지 않습니다(다른 컴퓨터나 GitHub 로 배포했을 수 있으니 직원에게 묻기)"; return r
@@ -544,12 +547,16 @@ def cmd_env_push(d, service):
     return 0
 
 
-def cmd_deploy(d, service, timeout=900):
+def must_be_standard(d):
     if "LOGIN_ISSUER" not in read(d / "platform" / "gate.mjs"): die("접속 잠금(platform/gate.mjs)이 없거나 옛 방식이라 올리지 않습니다. 먼저 ax-convert 로 전환하세요")
     if "platform/gate.mjs" not in read(d / "Dockerfile"): die("Dockerfile 이 접속 잠금을 거치지 않습니다. 표준 틀의 Dockerfile 을 쓰세요")
     code, out = run_checker(d)
     if code is None: die("Node.js 26 이 필요합니다")
     if code != 0: die("표준 점검을 통과하지 못했습니다\n" + out)
+
+
+def cmd_deploy(d, service, timeout=900):
+    must_be_standard(d)
     need_railway(d)
     print("설치, 타입 검사, 테스트를 합니다", flush=True)
     bad = code_problems(d)
@@ -640,13 +647,19 @@ def saved_name(d):
     return m.group(1) if m and re.fullmatch(TOOL_NAME, m.group(1)) else ""
 
 
-def open_to_deployers(repo):
-    """저장소는 만든 사람만 열 수 있으므로 배포 담당자 팀에도 연다. 관리자가 아니라 바꿀 수 없으면 이미 열려 있는지 본다."""
-    path = "orgs/%s/teams/%s/repos/%s" % (ORG, TEAM, repo)
-    return run(["gh", "api", "-X", "PUT", path, "-f", "permission=push"])[0] == 0 or run(["gh", "api", path])[0] == 0
+def github_git(d, *a): return git(d, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", *a, timeout=300)
 
 
-def cmd_save(d, name, message):
+def share_with_teams(repo, connected):
+    """저장소는 만든 사람만 열 수 있으므로 개발팀과 그 사람이 든 팀에도 연다. 열지 못한 팀을 돌려준다."""
+    # 개발팀 계정은 여러 부서의 팀에 들어 있고, 연결한 뒤에는 민감한 도구라 개발팀이 닫은 팀을 다시 열면 안 된다
+    code, out = (0, "") if connected or is_developer() else run(["gh", "api", "--paginate", "user/teams", "--jq", '.[] | select(.organization.login == "%s") | .slug' % ORG])
+    path = lambda team: "orgs/%s/teams/%s/repos/%s" % (ORG, team, repo)
+    return ([] if code == 0 else ["부서 팀"]) + [x for x in sorted({DEV_TEAM, *(out.split() if code == 0 else [])}) if run(["gh", "api", path(x)])[0] != 0 and run(["gh", "api", "-X", "PUT", path(x), "-f", "permission=push"])[0] != 0]
+
+
+def store(d, name, message):
+    """검사한 뒤 회사 저장소에 올리고 (저장소, 표준 도구인지)를 돌려준다."""
     if not shutil.which("git"): die("Git 이 없습니다")
     home = HOME.resolve()
     if d == home or d in home.parents or PERSONAL.fullmatch(unicodedata.normalize("NFC", d.name)): die("개인 파일이 모이는 폴더라 저장하지 않습니다. 도구만 든 폴더를 적으세요")
@@ -664,12 +677,14 @@ def cmd_save(d, name, message):
     if code != 0 and (git(d, "init", "-q")[0] != 0 or git(d, "symbolic-ref", "HEAD", "refs/heads/main")[0] != 0): die("저장소를 준비하지 못했습니다")
     repo = "%s/%s" % (ORG, tool); origin = git(d, "config", "--get-regexp", r"^remote\.origin\.(push)?url$")[1].split()[1::2]
     if not all(re.search(r"github\.com[:/]%s(\.git)?/?$" % re.escape(repo), x, re.I) for x in origin): die("이미 다른 저장소와 연결돼 있어 바꾸지 않았습니다. 개발팀에 문의하세요")
+    both = git(d, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U")[1].split("\n")
+    if any(both): die("겹친 파일을 아직 고치지 않아 저장하지 않았습니다. 겹침 표시를 지우고 git add 와 git commit --no-edit 를 한 뒤 다시 하세요: " + ", ".join(filter(None, both)))
     if git(d, "symbolic-ref", "-q", "HEAD")[0] != 0: die("작업 중인 브랜치가 없습니다. 개발팀에 문의하세요")
     ensure_ignored(d, () if standard else GENERATED + tuple(p.parent.name + "/" for p in d.glob("*/pyvenv.cfg")))
     bad = save_blockers(d)
     if bad: die("올리면 안 되는 내용이 있어 저장하지 않았습니다:\n - " + "\n - ".join(bad))
 
-    code, out = run(["gh", "repo", "view", repo, "--json", "isPrivate"])
+    code, out = run(["gh", "repo", "view", repo, "--json", "isPrivate,defaultBranchRef"])
     exists = code == 0
     if exists and load_text(out).get("isPrivate") is not True: die("비공개 저장소가 아니어서 올리지 않았습니다: " + repo)
     if exists and not origin: die("같은 이름의 저장소가 이미 있습니다: %s. 같은 도구라면 내려받아 이어서 고치고, 다른 도구라면 이름을 바꾸세요" % repo)
@@ -678,19 +693,112 @@ def cmd_save(d, name, message):
     if not git(d, "config", "user.email")[1].strip():
         # 이 폴더에만 적용한다. 개인 이메일 대신 GitHub 이 주는 주소를 쓴다
         git(d, "config", "user.name", me["login"]); git(d, "config", "user.email", "%s+%s@users.noreply.github.com" % (me["id"], me["login"]))
+    if standard and git(d, "rev-parse", "-q", "--verify", "HEAD")[0] != 0: git(d, "commit", "-q", "--allow-empty", "-m", "저장소 시작")
     if git(d, "status", "--porcelain")[1].strip():
         if git(d, "add", "-A")[0] != 0 or git(d, "commit", "-q", "-m", message or "도구 저장: " + tool)[0] != 0: die("변경 내용을 기록하지 못했습니다")
     if not exists and run(["gh", "repo", "create", repo, "--private", "--source", ".", "--remote", "origin"], cwd=d)[0] != 0:
         die("회사 조직(%s)에 저장소를 만들지 못했습니다. 회사 조직의 초대를 수락한 계정으로 로그인했는지 확인하세요(access 명령). access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
-    if git(d, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "-q", "-u", "origin", "HEAD", timeout=300)[0] != 0:
+    if standard and not github_git(d, "ls-remote", "--heads", "origin", "main")[1].strip():
+        github_git(d, "push", "-q", "origin", git(d, "rev-list", "--max-parents=0", "HEAD")[1].split()[-1] + ":refs/heads/main")
+    if github_git(d, "push", "-q", "-u", "origin", "HEAD:refs/heads/" + (WORK if standard else "main"))[0] != 0:
         die("저장소에 올리지 못했습니다. 다른 곳에서 먼저 바뀐 내용이 있거나 권한이 없을 수 있습니다. 강제로 덮어쓰지 마세요")
+    if exists and (load_text(out).get("defaultBranchRef") or {}).get("name") not in (None, "", "main") and run(["gh", "repo", "edit", repo, "--default-branch", "main"])[0] != 0:
+        print("주의: 저장소의 기본 브랜치를 main 으로 바꾸지 못했습니다. 개발팀에 바꿔 달라고 요청하세요")
     print("저장했습니다(비공개): https://github.com/" + repo, flush=True)
-    if not open_to_deployers(repo): print("주의: 저장은 됐지만 배포 담당자가 이 저장소를 열 수 있는지 확인하지 못했습니다. 다시 저장해 보고, 또 나오면 개발팀에 '%s 저장소에 %s 팀의 쓰기 권한을 넣어 주세요'라고 요청하세요" % (repo, TEAM))
+    closed = share_with_teams(repo, (d / AUTO_DEPLOY).exists())
+    if closed: print("주의: 저장은 됐지만 팀(%s)에 저장소를 열지 못했습니다. 다시 저장해 보고, 또 나오면 개발팀에 '%s 저장소에 이 팀의 쓰기 권한을 넣어 주세요'라고 요청하세요" % (", ".join(closed), repo))
+    return repo, bool(standard)
+
+
+def cmd_save(d, name, message):
+    repo, standard = store(d, name, message)
     code, out = run_checker(d) if standard else (None, "")
     if not standard: bad = ["회사 표준 도구가 아닙니다. 배포하려면 먼저 ax-convert 로 전환하세요"]
     elif code is None: bad = ["표준 점검을 하지 못했습니다. Node.js 26 이 필요합니다"]
     else: bad = ["표준 점검을 통과하지 못했습니다\n" + out] if code else code_problems(d)
     if bad: print("주의: 저장은 됐지만 이대로는 배포할 수 없습니다\n" + "\n".join(bad))
+    return 0
+
+
+# ---------- 합치고 배포
+def cmd_merge(d, message, with_others=False):
+    if not tool_name(d): die("회사 표준 도구가 아니어서 배포할 수 없습니다. 먼저 ax-convert 로 전환하세요")
+    repo, _ = store(d, None, message)
+    if github_git(d, "fetch", "-q", "origin", "main")[0] != 0: die("저장소에서 배포된 내용을 받지 못했습니다. 인터넷 연결을 확인하고 다시 하세요")
+    main = git(d, "rev-parse", "FETCH_HEAD")[1].strip()
+    if git(d, "merge", "-q", "--no-edit", main)[0] != 0:
+        both = git(d, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U")[1].split("\n")
+        git(d, "merge", "--abort")
+        die("다른 사람이 먼저 배포한 내용과 겹칩니다. 저장은 됐고 배포는 하지 않았습니다. 'git merge %s'를 실행해 양쪽 내용을 살려 합친 뒤 다시 하세요: %s" % (main[:12], ", ".join(filter(None, both))))
+    form, connected = d / "docs/DEPLOY.md", (d / AUTO_DEPLOY).exists()
+    if not connected and (not form.exists() or "(채우기)" in read(form)):
+        if not form.exists(): shutil.copy(ROOT / "templates/tool/docs/DEPLOY.md", form)
+        die("처음 배포할 때는 개발팀이 볼 정보가 필요합니다. docs/DEPLOY.md 의 (채우기)를 모두 채운 뒤 다시 하세요. 저장은 됐습니다")
+    must_be_standard(d)
+    print("설치, 타입 검사, 테스트를 합니다", flush=True)
+    bad = code_problems(d)
+    if bad: die("저장은 됐지만 배포하지 않았습니다\n" + "\n".join(bad))
+    me = git(d, "config", "user.email")[1].strip()
+    others = [x.split("\t", 1)[1] for x in git(d, "log", "--no-merges", "--format=%ae%x09%an: %s", main + "..HEAD")[1].splitlines() if x.split("\t")[0] != me]
+    if others and not with_others: die("다른 사람이 저장만 하고 배포하지 않은 내용이 들어 있어 멈췄습니다. 함께 배포해도 되는지 확인한 뒤 --with-others 를 붙여 다시 하세요:\n - " + "\n - ".join(others))
+    changed = git(d, "rev-list", "--count", main + "..HEAD")[1].strip() != "0"
+    if not changed: print("이미 합친 뒤로 바뀐 내용이 없습니다")
+    else: main = merge_work(d, repo, message or "도구 고침: " + tool_name(d))
+    return watch_deploy(repo, main) if connected else request_connection(d, repo, changed)
+
+
+def merge_work(d, repo, title):
+    """work 를 main 에 합치고 합친 커밋을 돌려준다. 검사한 커밋이 아니면 합치지 않는다."""
+    if github_git(d, "push", "-q", "origin", "HEAD:refs/heads/" + WORK)[0] != 0: die("저장소에 올리지 못했습니다. 다시 하세요")
+    find = lambda: run(["gh", "pr", "list", "--repo", repo, "--head", WORK, "--base", "main", "--state", "open", "--json", "number", "--jq", ".[0].number // empty"])[1].strip()
+    if not find(): run(["gh", "pr", "create", "--repo", repo, "--head", WORK, "--base", "main", "--title", title, "--body", "표준 점검, 타입 검사, 테스트를 통과한 뒤 ax-tool 이 합칩니다."])
+    head, number = git(d, "rev-parse", "HEAD")[1].strip(), find()
+    for left in (2, 1, 0):      # 만든 직후에는 GitHub 이 합칠 수 있는지 아직 모를 수 있다
+        if number and run(["gh", "pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", head])[0] == 0: break
+        if not left: die("main 에 합치지 못했습니다. 저장은 됐습니다. 다시 해 보고, 또 나오면 https://github.com/%s/pulls 의 화면을 개발팀에 보여 주세요" % repo)
+        time.sleep(float(os.environ.get("AX_POLL_SECONDS", "8")))
+    if github_git(d, "fetch", "-q", "origin", "main")[0] != 0 or git(d, "merge", "-q", "--ff-only", "FETCH_HEAD")[0] != 0: die("합쳤지만 결과를 받지 못했습니다. 다시 하면 배포 상태부터 이어서 봅니다")
+    print("합쳤습니다: https://github.com/%s/pull/%s" % (repo, number), flush=True)
+    return git(d, "rev-parse", "HEAD")[1].strip()
+
+
+def watch_deploy(repo, sha, timeout=1800):
+    end, last, missing, failed = time.time() + timeout, None, 0, 0
+    while time.time() < end:
+        code, out = run(["gh", "run", "list", "--repo", repo, "--workflow", pathlib.PurePosixPath(AUTO_DEPLOY).name, "--commit", sha, "--limit", "1", "--json", "databaseId,status,conclusion,url"])
+        try: rows = json.loads(out) if code == 0 else None
+        except ValueError: rows = None
+        failed = failed + 1 if rows is None else 0
+        if failed == 15: die("합쳤지만 배포 상태를 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 하면 이어서 봅니다: https://github.com/%s/actions" % repo)
+        if rows is None: pass
+        elif not rows:
+            missing += 1
+            if missing == 15: die("합쳤지만 자동 배포가 시작되지 않았습니다. 개발팀에 이 저장소의 GitHub Actions 를 확인해 달라고 하세요: https://github.com/%s/actions" % repo)
+        else:
+            r = rows[0]
+            if r["status"] != last: last = r["status"]; print(" - 배포 상태: %s" % last, flush=True)
+            if last == "completed":
+                if r["conclusion"] == "success": print("배포 완료"); return 0
+                if r["conclusion"] == "skipped": print("새로 배포할 내용이 없습니다. 마지막에 배포한 버전이 열려 있습니다"); return 0
+                log = run(["gh", "run", "view", str(r["databaseId"]), "--repo", repo, "--log-failed"], timeout=120)[1]
+                die("배포하지 못했습니다(%s). 전 버전이 있으면 그대로 열립니다: %s\n%s" % (r["conclusion"], r["url"], "\n".join(log.splitlines()[-40:])))
+        time.sleep(float(os.environ.get("AX_POLL_SECONDS", "8")))
+    die("아직 배포 중입니다. 잠시 뒤 다시 하면 이어서 봅니다: https://github.com/%s/actions" % repo)
+
+
+def request_connection(d, repo, changed):
+    title = "[자동 배포 연결 요청] " + tool_name(d)
+    code, out = run(["gh", "issue", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", "title,url,state"])
+    try: old = next((x for x in json.loads(out) if x.get("title") == title), None) if code == 0 else None
+    except ValueError: old = None
+    if old and changed:
+        if old.get("state") == "CLOSED": run(["gh", "issue", "reopen", old["url"]])
+        if run(["gh", "issue", "comment", old["url"], "--body", "고쳐서 다시 합쳤습니다. @%s/%s 확인해 주세요.\n\n%s" % (ORG, DEV_TEAM, read(d / "docs/DEPLOY.md"))])[0] != 0: die("합쳤습니다. 다만 개발팀에 알리지 못했습니다. 이 주소에 '고쳐서 다시 합쳤습니다'라고 적어 주세요: " + old["url"])
+        print("합친 내용을 개발팀에 알렸습니다: " + old["url"]); return 0
+    if old: print("개발팀에 연결을 요청해 두었습니다(%s): %s" % ("답이 끝남" if old.get("state") == "CLOSED" else "답을 기다리는 중", old["url"])); return 0
+    code, out = run(["gh", "issue", "create", "--repo", repo, "--title", title, "--body", read(d / "docs/DEPLOY.md") + "\n@%s/%s 자동 배포를 연결해 주세요. ax-agent-kit 의 ax-deploy 스킬 \"개발팀\" 절차를 따릅니다.\n" % (ORG, DEV_TEAM)])
+    if code != 0: die("합쳤습니다. 다만 개발팀에 보낼 연결 요청을 등록하지 못했습니다. 다시 해 보고, 또 나오면 개발팀에 이 주소를 보내 자동 배포 연결을 요청하세요: https://github.com/" + repo)
+    print("처음 배포라 개발팀이 한 번 연결해야 열립니다. 연결 요청을 등록했습니다: %s\n개발팀이 답하면 GitHub 에 등록한 이메일로 알림이 옵니다. 연결된 뒤에는 합칠 때마다 자동으로 배포됩니다" % out.strip())
     return 0
 
 
@@ -703,14 +811,9 @@ def github_access():
     code, out = run(["gh", "api", "user/memberships/orgs/" + ORG])
     m = load_text(out)
     if code == 4 or str(m.get("status")) == "401": return "todo", "로그인이 필요합니다(gh auth login --web)"
-    if code == 0 and m.get("state") == "active":
-        code, out = run(["gh", "api", "--paginate", "user/teams", "--jq", '.[] | .organization.login + "/" + .slug'])
-        if not is_deployer():
-            if code != 0 or "%s/%s" % (ORG, TEAM) not in out.split(): return "ok", "회사 조직의 멤버입니다"
-            return "other", "배포 담당자만 쓰는 부서 공통 계정입니다. 회사 이메일로 가입한 개인 계정으로 다시 로그인하세요. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 글로 이 컴퓨터를 준비하세요"
-        if code == 0: return ("ok", "배포 담당자 팀의 계정입니다") if "%s/%s" % (ORG, TEAM) in out.split() else ("other", "배포 담당자 팀(%s)에 없는 계정이라 다른 직원의 도구를 받을 수 없습니다. 개인 계정이면 부서 공통 계정으로 다시 로그인하세요. 이미 공통 계정이면 개발팀에 이 계정을 팀에 넣어 달라고 요청하세요" % TEAM)
+    if code == 0 and m.get("state") == "active": return "ok", "회사 조직의 멤버입니다"
     if code == 0 and m.get("state") == "pending": return "todo", "초대가 와 있습니다. https://github.com/orgs/%s/invitation 에서 수락하세요" % ORG
-    if str(m.get("status")) == "404": return "other", "회사 조직에 초대되지 않은 계정입니다. %s으로 로그인했는지 보고, 맞으면 그 이메일로 온 초대를 수락하세요. 초대가 없으면 개발팀에 가입한 이메일을 알려 초대를 요청하세요" % ("부서 공통 계정" if is_deployer() else "회사 이메일로 가입한 개인 계정")
+    if str(m.get("status")) == "404": return "other", "회사 조직에 초대되지 않은 계정입니다. 회사 이메일로 가입한 개인 계정으로 로그인했는지 보고, 맞으면 그 이메일로 온 초대를 수락하세요. 초대가 없으면 개발팀에 가입한 이메일과 부서를 알려 초대를 요청하세요"
     return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
 
 
@@ -720,16 +823,16 @@ def railway_access():
     if code != 0: return "todo", "로그인이 필요합니다(railway login)"
     spaces = load_text(out).get("workspaces")
     if not isinstance(spaces, list): return "unknown", "확인하지 못했습니다. Railway 명령 도구를 업데이트한 뒤 다시 하세요"
-    return ("ok", "회사 작업 공간이 보입니다") if any(isinstance(w, dict) and w.get("name") == WORKSPACE for w in spaces) else ("other", "회사 작업 공간이 보이지 않습니다. 개인 계정이면 부서 공통 계정으로 다시 로그인하세요. 이미 공통 계정이면 다시 로그인해도 같으니 개발팀에 이 계정의 초대를 요청하세요")
+    return ("ok", "회사 작업 공간이 보입니다") if any(isinstance(w, dict) and w.get("name") == WORKSPACE for w in spaces) else ("other", "회사 작업 공간이 보이지 않습니다. GitHub 개인 계정으로 넘어갔을 수 있습니다. railway logout 뒤 railway login --browserless 의 주소를 시크릿 창에서 열고, Log in using email 로 개발팀 공용 계정에 로그인하세요")
 
 
 def cmd_access():
     rows = [("GitHub 조직 " + ORG, *github_access())]
-    if is_deployer():
-        print("이 컴퓨터: 배포 담당자용")
+    if is_developer():
+        print("이 컴퓨터: 개발팀용")
         rows += [("Railway 작업 공간 " + WORKSPACE, *railway_access()),
                  ("Supabase 조직 " + SUPABASE_ORG, "browser", "명령으로 볼 수 없습니다. https://supabase.com/dashboard 의 조직 목록에서 확인하세요")]
-    else: print("이 컴퓨터: 일반 사용자용(배포는 배포 담당자가 합니다. Railway 와 Supabase 는 설치하거나 로그인하지 않습니다. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 설치 글로 이 컴퓨터를 준비하세요)")
+    else: print("이 컴퓨터: 직원용(배포는 GitHub 에 합치면 자동으로 됩니다. Railway 와 Supabase 는 설치하거나 로그인하지 않습니다)")
     mark = {"ok": "됨", "todo": "할 일", "other": "다른 계정", "unknown": "확인 못 함", "browser": "화면에서 확인"}
     for name, state, note in rows: print(" - [%s] %s: %s" % (mark[state], name, note))
     return 0 if all(r[1] in ("ok", "browser") for r in rows) else 1
@@ -757,11 +860,11 @@ def cmd_install_gh():
     print("설치했습니다: %s (%s)" % (target, out.splitlines()[0])); return 0
 
 
-# ---------- 배포 담당자와 일반 사용자
+# ---------- 직원과 개발팀
 def cmd_role(r):
-    if r not in ("deployer", "member"): die("deployer(배포 담당자) 또는 member(일반 사용자)로 적으세요")
+    if r not in ("developer", "member"): die("developer(개발팀) 또는 member(직원)로 적으세요")
     if not save_state(ROLE, {"role": r}): die("기록하지 못했습니다: %s" % ROLE)
-    print("이 컴퓨터를 %s으로 정했습니다" % ("배포 담당자용" if r == "deployer" else "일반 사용자용")); return 0
+    print("이 컴퓨터를 %s으로 정했습니다" % ("개발팀용" if r == "developer" else "직원용")); return 0
 
 
 # ---------- 첫 질문
@@ -793,7 +896,7 @@ def cmd_hook():
     # 원격 저장소가 있는 개발팀 프로젝트에는 끼어들지 않는다. 전환 전에 저장만 한 도구는 계속 알린다
     if not ours and run(["git", "remote"], cwd=d, timeout=5)[1].strip() and not ((d / ".git").exists() and saved_name(d)): return 0
     s = stack_state(d); link = railway_link(d)
-    unlinked = is_deployer() and not link
+    unlinked = is_developer() and not link
     if s["level"] == "ok" and not unlinked: return 0
     lines = s["convert"] + s["adjust"] + (["이 컴퓨터에서 Railway 에 연결된 기록이 없음"] if unlinked else [])
     key, sig = str(d), hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
@@ -826,13 +929,13 @@ def main(argv):
         try: return cmd_hook()
         except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
     owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); name, message = opt(a, "--name"), opt(a, "--message")
-    as_json, offline, keep = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets")
+    as_json, offline, keep, others = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets"), flag(a, "--with-others")
     if c == "find":
         found = find([d for d in (folder(x, skip=True) for x in a) if d] if a else [pathlib.Path.cwd()])
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
-    if ASIDE_GUARD and c in ("access", "role", "install-gh", "save", "env-push", "deploy"):
+    if ASIDE_GUARD and c in ("access", "role", "install-gh", "save", "merge", "env-push", "deploy"):
         die("Aside 권한이 '확인받기'라 GitHub 와 Railway 를 쓸 수 없습니다. 이 작업의 권한을 '모두 허용'으로 바꾼 뒤 다시 하세요. 프로그램이 없다는 뜻이 아니니 새로 설치하지 마세요. '모두 허용'에서는 묻지 않고 모든 파일을 고칠 수 있으니 끝나면 '확인받기'로 되돌리세요")
     if c == "access" and not a: return cmd_access()
     if c == "install-gh" and not a: return cmd_install_gh()
@@ -842,12 +945,13 @@ def main(argv):
     if c == "role": return cmd_role(a[0])
     d = folder(a[0])
     if c == "save": return cmd_save(d, name, message)
+    if c == "merge": return cmd_merge(d, message, others)
     if c == "check": return cmd_check(d, as_json, offline)
     if c == "env-init": return cmd_env_init(d)
     if c == "env-check": return cmd_env_check(d)
     if c == "env-encode": return cmd_env_encode(d, keep)
     if c in ("env-push", "deploy"):
-        if not is_deployer(): die("배포 담당자용 컴퓨터가 아니어서 배포하지 않습니다. ax-deploy 스킬의 '배포 요청하기'대로 배포 담당자에게 보낼 글을 만드세요. 회사가 정한 배포 담당자면 README 의 '배포 담당자' 설치 글로 이 컴퓨터를 먼저 준비하세요")
+        if not is_developer(): die("개발팀용 컴퓨터가 아니어서 직접 올리지 않습니다. 직원은 merge 명령으로 합치면 자동으로 배포됩니다")
         if not service: die("--service <Railway 서비스 이름>이 필요합니다")
         return cmd_env_push(d, service) if c == "env-push" else cmd_deploy(d, service)
     if c == "verify":

@@ -23,7 +23,7 @@ db/       표를 만드는 SQL
 `db/migrations`(표) → `server/domain` → `server/repositories` → `server/services` → `server/http` → `server/app.ts`(연결) → `web/entities` → `web/features` → `web/pages` → `web/app/routes.tsx`(주소) → 테스트
 
 ## 데이터 저장
-- 데이터는 Supabase(PostgreSQL)의 도구 전용 스키마에 저장합니다. 연결은 `ax-deploy`가 돕고, 확인은 `pnpm run db:check`로 합니다.
+- 데이터는 Supabase(PostgreSQL)의 도구 전용 스키마에 저장합니다. 연결은 개발팀이 자동 배포를 연결할 때 하고, 확인은 `pnpm run db:check`로 합니다.
 - 표는 `db/migrations/NNN_이름.sql`에 쓰고, 서버가 시작할 때 번호 순서로 한 번씩 적용합니다. 이미 적용한 파일은 고치지 말고 새 번호 파일을 추가합니다.
 - `DATABASE_URL`이 없으면 로컬·테스트에서는 내장 PostgreSQL을 쓰고, 끄면 사라집니다. 배포 환경에서는 오류를 냅니다.
 - 개인정보·급여·계약 정보를 다루면 배포하거나 실제 자료를 넣기 전에 개발팀 확인을 받습니다.
@@ -36,7 +36,7 @@ db/       표를 만드는 SQL
 
 ## 새 도구로 쓸 때 꼭 고칠 것
 1. `ax-tool.json`(도구 ID·담당자·목적·다루는 데이터·외부 연결)과 `OWNERS`. 다루는 데이터(`data_classes`) 예: `["업무 기록"]`, `["연락처", "주문"]`, 없으면 `[]`
-2. `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md` 내용
+2. `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md` 내용. 처음 배포하기 전에는 `docs/DEPLOY.md`
 3. 견본(메모) 코드, 표, 테스트를 지우고 내 업무로 바꾸기
 4. 비밀값은 코드·레포에 넣지 않기(환경 변수 예시 파일에는 이름만)
 
