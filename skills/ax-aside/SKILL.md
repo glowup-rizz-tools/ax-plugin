@@ -4,9 +4,10 @@ description: Claude에서 Aside MCP를 처음 연결하도록 돕는다(설치 �
 ---
 
 # ax-aside — Aside MCP 처음 연결
+**Claude Code나 Claude 데스크톱 앱을 쓰는 사람이 Aside를 연결할 때만 쓴다.** Aside 안에서 AX 도구를 만들거나 전환하는 사람은 이 스킬이 필요 없다(`ax-start`로 간다).
 목적: Claude로 일하되 브라우저 조작은 Aside로 하게 한다. 직원이 설정 파일을 직접 고치지 않게, 설치부터 연결까지 이어서 진행한다.
 
-연결 전에 한 줄만 말한다: "Claude에게 시키면 Aside가 브라우저를 움직입니다. Aside 앱을 켜 두면 그 작업 화면이 보입니다." 직원이 Aside 자체 채팅을 더 쓰고 싶어 하면 막지 말고 이유를 묻고 개발팀에 전달하겠다고 한다.
+연결 전에 한 줄만 말한다: "Claude에게 시키면 Aside가 브라우저를 움직입니다. Aside 앱을 켜 두면 그 작업 화면이 보입니다."
 
 명령은 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-py.sh" ax-aside.py <명령>` 으로 실행한다. 로그인은 필요 없다.
 

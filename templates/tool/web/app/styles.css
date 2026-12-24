@@ -1,8 +1,14 @@
-body { font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; margin: 0; padding: 24px; line-height: 1.5; }
-main { max-width: 1600px; margin: 0 auto; }
-ul { padding-left: 20px; }
-input { padding: 8px; width: 70%; max-width: 440px; }
-button { padding: 8px 14px; }
-.error { color: #b00020; }
+/* 합쳤을 때 다른 도구의 모양을 바꾸지 않도록 도구 이름 안에만 적는다. 밖의 body 와 .logout 은 합칠 때 뺀다 */
+.__TOOL_ID__ {
+  font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; padding: 24px; line-height: 1.5;
 
+  main { max-width: 1600px; margin: 0 auto; }
+  ul { padding-left: 20px; }
+  input { padding: 8px; width: 70%; max-width: 440px; }
+  button { padding: 8px 14px; }
+  .error { color: #b00020; }
+}
+
+body { margin: 0; }
 .logout { padding: 0.5rem 1rem 0; text-align: right; }
+.logout button { padding: 8px 14px; }

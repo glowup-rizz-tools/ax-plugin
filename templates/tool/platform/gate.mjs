@@ -7,6 +7,7 @@
 // - 로그아웃하면 다시 로그인을 누를 때까지 안내 화면에 머문다. 바로 로그인을 시작하면 회사 로그인이 남아 있을 때 곧장 다시 들어오기 때문이다.
 // - LOGIN_ISSUER 나 도구 주소가 없으면 닫힌 채로 503이다(안전한 쪽).
 // - 앱에는 확인한 회사 이메일을 x-ax-user 헤더로 알린다.
+// - 사람이 로그인하지 않는 컴퓨터(값을 보내는 맥미니, 웹훅)는 PUSH_TOKEN 으로 /api/push/ 아래에만 닿는다. 로그인한 사람도 토큰 없이는 이 주소를 부를 수 없다.
 // 의존성 없음(Node 표준 모듈만).
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -17,6 +18,8 @@ const GATE_PORT = Number(process.env.PORT || 3000);
 const APP_PORT = GATE_PORT === 3001 ? 3002 : 3001;
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const IDLE_MS = 12 * 60 * 60 * 1000; // 이 시간 동안 쓰지 않은 로그인은 지운다
+const PUSH_PATH = /^\/api\/push(\/[\w-]+)+$/; // 점, % 를 받지 않아 다른 주소로 새지 않는다
+const PUSH_ZONE = /^\/api\/push(\/|$)/i; // 앱은 대소문자와 끝의 / 를 무시하므로, 모양이 다른 주소가 로그인 길로 넘어가지 않게 넓게 잡는다
 const LOGIN_SECONDS = 600; // 로그인 화면에 머물 수 있는 시간
 const RENEW_BEFORE_MS = 10_000;
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -25,6 +28,7 @@ const TEXT = { 'content-type': 'text/plain; charset=utf-8', ...NO_STORE };
 class LoginEnded extends Error {} // 로그인 서버가 "끝난 로그인"이라고 답함
 class NoAccess extends Error {} // 로그인은 됐지만 이 도구의 입장 권한이 없음
 
+const sha = (s) => crypto.createHash('sha256').update(s).digest();
 const random = () => crypto.randomBytes(32).toString('base64url');
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const claims = (jwt) => JSON.parse(Buffer.from(String(jwt).split('.')[1] ?? '', 'base64url').toString('utf8'));
@@ -47,6 +51,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   const base = safeUrl(env.TOOL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : ''))?.origin ?? null;
   const clientId = env.TOOL_ID || '';
   const configured = Boolean(issuer && base && clientId);
+  const pushToken = (env.PUSH_TOKEN ?? '').length >= 32 ? env.PUSH_TOKEN : null;
   const secure = Boolean(base?.startsWith('https:'));
   const SESSION = secure ? '__Host-ax_session' : 'ax_session';
   const LOGIN = secure ? '__Host-ax_login' : 'ax_login';
@@ -185,11 +190,18 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   async function handler(req, res) {
     if (!ready) { res.writeHead(503, { ...TEXT, 'retry-after': '2' }); return res.end('시작하는 중입니다'); }
     const path = (req.url ?? '/').split('?')[0];
+    if (!path.startsWith('/') || /[\\#]/.test(path)) return refuse(res, 400, '주소 모양이 다릅니다');
     if (path === '/healthz') return proxy(req, res, null); // 상태 확인은 로그인 없이
     if (!configured) { res.writeHead(503, TEXT); return res.end('회사 로그인(LOGIN_ISSUER)이나 도구 주소가 설정되지 않아 닫혀 있습니다'); }
     const site = req.headers['sec-fetch-site'];
     const foreign = (site && site !== 'same-origin' && site !== 'none') || (req.headers.origin && req.headers.origin !== base);
     if (WRITE_METHODS.has(req.method ?? '') && foreign) return refuse(res, 403, '다른 사이트에서 보낸 요청은 받지 않습니다');
+    if (PUSH_ZONE.test(path)) {
+      if (!PUSH_PATH.test(path)) return refuse(res, 404, '주소 모양이 다릅니다. /api/push/이름 으로 보내세요');
+      if (!pushToken) return refuse(res, 503, '값을 받을 준비가 되지 않았습니다(PUSH_TOKEN 32자 이상)');
+      if (!crypto.timingSafeEqual(sha(req.headers.authorization ?? ''), sha(`Bearer ${pushToken}`))) return refuse(res, 401, '토큰이 맞지 않습니다');
+      return proxy(req, res, 'push');
+    }
     const cookies = readCookies(req.headers.cookie);
     const opening = req.method === 'GET' && (req.headers['sec-fetch-mode'] === 'navigate' || (req.headers.accept ?? '').includes('text/html'));
     try {

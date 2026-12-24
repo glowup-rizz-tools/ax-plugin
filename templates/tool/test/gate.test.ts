@@ -183,3 +183,38 @@ test('다른 사이트에서 보낸 쓰기 요청은 403', async () => {
     assert.equal((await post({ 'sec-fetch-site': 'same-origin', origin: t.front.url })).status, 200);
   } finally { t.close(); }
 });
+
+test('사람이 로그인하지 않는 컴퓨터는 토큰으로 /api/push/ 에만 값을 보낼 수 있다', async () => {
+  const token = 'k'.repeat(32);
+  const t = await setup({ env: { PUSH_TOKEN: token } });
+  try {
+    const push = (path: string, auth: string, headers: Record<string, string> = {}) => t.get(path, { ...headers, ...(auth ? { authorization: auth } : {}) }, { method: 'POST', body: '{}' });
+    assert.equal((await push('/api/push/sales', `Bearer ${token}`, { 'x-ax-user': 'attacker@x.com' })).status, 200);
+    assert.equal(t.seen[0]!['x-ax-user'], 'push');
+    assert.equal(t.seen[0]!.authorization, undefined);
+    for (const auth of ['', 'Bearer ', `Bearer ${token}x`, token]) assert.equal((await push('/api/push/sales', auth)).status, 401);
+    const cookie = cookiesOf((await t.login()).back);
+    // fetch 는 보내기 전에 주소를 정리하므로 http.request 로 적은 그대로 보낸다
+    const raw = (path: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const { hostname, port } = new URL(t.front.url);
+      http.request({ hostname, port, path, method: 'POST', headers }, (r) => { r.resume(); resolve(r.statusCode ?? 0); }).on('error', reject).end('{}');
+    });
+    for (const path of ['/api/memos', '/api/pushy/x', '/x/api/push/a']) assert.equal(await raw(path, { authorization: `Bearer ${token}` }), 401, path);
+    for (const path of ['/api/push', '/api/push/', '/api/push/sales/', '/API/push/sales', '/api/Push/sales', '/api/push//memos', '/api/push/../memos', '/api/push/x/../../memos', '/api/push/%2e%2e/memos'])
+      for (const headers of [{ authorization: `Bearer ${token}` }, { cookie }] as Record<string, string>[]) assert.equal(await raw(path, headers), 404, path);
+    for (const path of [`${t.front.url}/api/push/sales`, '/api/push\\sales#', '/api/push#x', '\\api/push/sales']) assert.equal(await raw(path, { cookie }), 400, path);
+    assert.equal((await push('/api/push/sales', '', { cookie })).status, 401);
+    assert.equal((await push('/api/push/sales', `Bearer ${token}`, { origin: 'https://evil.example' })).status, 403);
+    assert.equal(t.seen.length, 1);
+  } finally { t.close(); }
+});
+
+test('토큰이 없거나 짧으면 /api/push/ 는 닫혀 있다', async () => {
+  for (const PUSH_TOKEN of ['', 'short']) {
+    const t = await setup({ env: { PUSH_TOKEN } });
+    try {
+      assert.equal((await t.get('/api/push/sales', { authorization: `Bearer ${PUSH_TOKEN}` }, { method: 'POST' })).status, 503);
+      assert.equal(t.seen.length, 0);
+    } finally { t.close(); }
+  }
+});

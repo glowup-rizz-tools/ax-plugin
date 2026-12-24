@@ -16,6 +16,24 @@ for (const f of ['README.md', 'OWNERS', 'ax-tool.json', 'CHANGELOG.md', '.env.ex
 for (const f of ['package-lock.json', 'yarn.lock'])
   if (exists(f)) bad('R1', `패키지 관리는 pnpm 을 씁니다. pnpm-lock.yaml 만 남기고 지우세요: ${f}`);
 
+// 전환하던 도구는 기능 표(docs/ARCHITECTURE.md)의 상태가 "남음"인 줄을 모두 옮겨야 끝난다. "원본 폴더:"가 적힌 문서는 다른 말로 적은 상태도 남은 것으로 본다
+if (exists('docs/ARCHITECTURE.md')) {
+  const doc = read('docs/ARCHITECTURE.md');
+  const converting = /원본 폴더\s*:/.test(doc.replaceAll('*', ''));
+  const left = [];
+  let found = false;
+  let col = 0;
+  for (const line of doc.split('\n')) {
+    const c = line.split(/(?<!\\)\|/).map((x) => x.replace(/[*_`~]/g, '').replace(/^[^\p{L}\p{N}]+/u, '').trim());
+    if (c.length < 3) col = 0;
+    else if (c.includes('기능') && c.includes('상태')) { col = c.indexOf('상태'); found = true; }
+    else if (col && !/^[\s|:-]+$/.test(line) && (/남음\s*([(),]|$)/.test(c[col] ?? '') || (converting && !/^(옮김|확인함|보류)/.test(c[col] ?? '')))) left.push(c);
+  }
+  if (converting && !/실제 자료\s*:[ \t]*\S/.test(doc.replaceAll('*', ''))) bad('R1', '실제 자료를 옮겼는지 적으세요. "실제 자료: 안 옮김(이유)", "실제 자료: <날짜> 옮김(건수)", "실제 자료: 없음" 가운데 하나입니다', 'docs/ARCHITECTURE.md');
+  if (converting && !found) bad('R1', '옮길 기능 표가 없습니다. "기능"과 "상태" 칸이 있는 표로 적으세요', 'docs/ARCHITECTURE.md');
+  if (left.length) bad('R1', `아직 옮기지 않은 기능이 ${left.length}개 있습니다: ${left.slice(0, 5).map((c) => c.filter(Boolean)[0]).join(', ')}`, 'docs/ARCHITECTURE.md');
+}
+
 // R2 도구 메타데이터
 let meta = null;
 if (exists('ax-tool.json')) {
@@ -73,8 +91,8 @@ if (exists('Dockerfile')) {
 // 소스 읽기 도우미
 const CODE_FILE = /\.(ts|tsx|js|jsx|mjs)$/;
 const TEST_FILE = /\.test\.[a-z]+$/;
-function walk(dir) {
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+function walk(dir, skip = () => false) {
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !skip(e.name)).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name), skip) : [path.join(dir, e.name)]));
 }
 const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
 function importsOf(text) {
@@ -98,6 +116,29 @@ function sources(base) {
 }
 const API_CALL = /\bfetch\s*\(|\bXMLHttpRequest\b|\baxios\b/;
 const SERVER_ENV = /process\.env/;
+
+// R4, R9 예전 코드를 그대로 끼워 넣지 않는다. 옛 HTML 을 iframe 으로 보여 주는 것은 전환이 아니다
+const OLD_SCREEN = '옛 화면을 그대로 넣지 않습니다. React 화면(pages, features, entities)으로 만드세요. 인쇄는 window.print()와 인쇄용 CSS 로, 글자 강조는 React 요소로 합니다';
+const HTML_TEXT = /<!doctype html|<html[\s>]/i;
+const RAW_HTML = /<!doctype html|<html[\s>]|\bsrcDoc\b|\bdangerouslySetInnerHTML\b|\binnerHTML\s*=(?!=|\s*(?:''|""|``))|\binsertAdjacentHTML\b/i;
+const WORKER = /^web\/public\/([\w.-]+\/)*(sw|[\w.-]*worker[\w.-]*)\.m?js$/i; // PDF 뷰어 같은 라이브러리의 작업 파일
+const relative = (f) => path.relative(root, f).split(path.sep).join('/');
+const oldScreens = [];
+for (const rel of walk(root, (name) => name.startsWith('.') || ['node_modules', 'venv', '__pycache__'].includes(name)).map(relative)) {
+  if (/^(dist|docs|tests?|coverage|build|playwright-report|server\/adapters)\/.*\.html?$/i.test(rel) || WORKER.test(rel)) continue;
+  if ((/\.html?$/i.test(rel) && rel !== 'web/index.html') || (rel.startsWith('web/public/') && CODE_FILE.test(rel))) oldScreens.push(rel);
+  else if (/^(server|web)\/.*\.(js|jsx|mjs|cjs)$/.test(rel)) bad('R4', '서버와 화면 코드는 TypeScript(.ts, .tsx)로 씁니다', rel);
+}
+if (exists('web/index.html') && /<script/i.test(read('web/index.html').replace(/<!--[\s\S]*?-->|<script\b[^>]*\bsrc=["']\.?\/app\/[^"']+["'][^>]*>\s*<\/script>/gi, '')))
+  bad('R9', 'web/index.html 에는 /app/ 의 시작 파일을 부르는 script 만 둡니다. 화면은 React 로 옮기세요');
+for (const base of ['server', 'web'].filter(exists)) for (const { rel, text, where } of sources(base)) {
+  if (rel.startsWith('web/public/')) continue;
+  const old = base === 'web' ? text.search(RAW_HTML) : rel.startsWith('server/adapters/') ? -1 : text.search(HTML_TEXT); // adapters 는 메일 본문을 만든다
+  if (old >= 0) oldScreens.push(where(old));
+  if (read(rel).includes('@ts-nocheck')) bad('R4', '@ts-nocheck 로 타입 검사를 끄지 않습니다', rel);
+}
+
+if (oldScreens.length) bad('R9', OLD_SCREEN, oldScreens.slice(0, 3).join(', ') + (oldScreens.length > 3 ? ` 외 ${oldScreens.length - 3}개` : ''));
 
 // R6 서버 계층 경계: http → services → repositories·adapters → domain. 설정(config)만 환경 변수를 읽는다.
 const LAYERS = {
@@ -188,15 +229,29 @@ if (exists('db/migrations')) {
 
 // ID 와 논리 FK: 모든 표의 id 는 bigint 순번이다. `<표>_id` 컬럼이 이 도구의 표를 가리키면 같은 bigint 이고,
 // 관계 주석(의미·삭제 정책)과 그 컬럼으로 시작하는 인덱스가 있어야 한다. 주석과 인덱스는 뒤 번호 파일에 있어도 된다(이미 적용한 파일을 고치지 않게).
+// 공통 컬럼을 빼면 이름과 값만 남는 표, 또는 이름 컬럼이 둘 이상인데 수량, 금액, 날짜 컬럼이 없는 표. 종류(type, kind)와 글자만 있는 공지 같은 표는 업무 표로 본다
+function isGrabBag(parts) {
+  const own = parts.map((x) => x.trim()).filter((x) => x && !/^(id|(created|updated|deleted)_(at|by)|legacy_id|request_key|CONSTRAINT|PRIMARY|UNIQUE|CHECK|EXCLUDE)\b/i.test(x));
+  const names = own.filter((x) => /^(key|collection(_name)?|namespace|store_name|(record|store|storage|item|data|doc)_key)\s/i.test(x));
+  const kinds = own.filter((x) => /^(kind|type|\w+_type)\s/i.test(x));
+  const values = own.filter((x) => /^\w*(content|value|data|payload|body|document|state|attributes)\s+(text|varchar|jsonb?)\b/i.test(x));
+  const json = values.some((x) => /^\w+\s+jsonb?\b/i.test(x));
+  const business = own.some((x) => /^\w+\s+(bigint|int|integer|smallint|numeric|decimal|date)\b/i.test(x) && !/^(revision|version)\s/i.test(x));
+  if (!values.length) return false;
+  return (names.length > 1 && !business) || (names.length + kinds.length + values.length === own.length && (names.length > 0 || (kinds.length > 0 && json)));
+}
+
 function checkTables() {
   const raw = fs.readdirSync(migDir).filter((x) => x.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(migDir, f), 'utf8')).join('\n');
   const sql = raw.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'/g, ' ').replaceAll('"', '');
+  const drops = [...sql.matchAll(/\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([^;]+)/gi)].map((d) => ({ index: d.index, names: d[1].toLowerCase().split(',').map((x) => x.trim().split(/\s/)[0].split('.').pop()) }));
   const tables = new Set();
   const cols = [];
   const indexed = new Set();
   const add = (table, col) => indexed.add(`${table}.${col}`.toLowerCase());
   for (const m of sql.matchAll(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\.)?(\w+)\s*\(/gi)) {
     const table = m[1].toLowerCase();
+    if (drops.some((d) => d.index > m.index && d.names.includes(table))) continue;
     tables.add(table);
     const parts = [''];
     for (let i = m.index + m[0].length, depth = 1; i < sql.length && depth > 0; i += 1) {
@@ -205,6 +260,8 @@ function checkTables() {
       if (depth === 1 && sql[i] === ',') parts.push('');
       else if (depth > 0) parts[parts.length - 1] += sql[i];
     }
+    if (isGrabBag(parts) && !/(setting|config|preference|template|event|log)s?$/.test(table))
+      bad('R10', '여러 종류의 자료를 이름과 값으로만 담는 표를 만들지 않습니다. 업무 대상별 표로 나누세요', table);
     if (!parts.some((x) => /^\s*id\s+bigint\b/i.test(x) && /\bGENERATED\s+BY\s+DEFAULT\s+AS\s+IDENTITY\b/i.test(x) && /\bPRIMARY\s+KEY\b/i.test(x)))
       bad('R10', 'id 는 "id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" 로 만드세요(uuid·int·serial 금지)', table);
     for (const part of parts) {
@@ -233,7 +290,15 @@ function checkTables() {
 
 // R7 테스트
 const testDir = path.join(root, 'test');
-if (!fs.existsSync(testDir) || walk(testDir).filter((f) => TEST_FILE.test(f)).length === 0) bad('R7', '테스트 파일(test/*.test.ts)이 한 개 이상 필요합니다');
+const testFiles = fs.existsSync(testDir) ? walk(testDir).filter((f) => TEST_FILE.test(f)) : [];
+if (!testFiles.length) bad('R7', '테스트 파일(test/*.test.ts)이 한 개 이상 필요합니다');
+else {
+  const tests = testFiles.filter((f) => !/^(standards|gate)\.test\.ts$/.test(path.basename(f))).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const pages = exists('web/pages') ? fs.readdirSync(path.join(root, 'web/pages'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+  for (const page of pages) if (!new RegExp(`pages/${page}['"/]`).test(tests)) bad('R7', '화면 시험이 없습니다. test/ 에서 이 화면을 그려 불러오는 중, 없음, 실패를 확인하세요', `web/pages/${page}`);
+  const apis = exists('server/app.ts') ? [...read('server/app.ts').matchAll(/\bapi\.use\(\s*['"`](\/[^'"`]+)/g)].map((m) => m[1]) : [];
+  for (const api of apis) if (!tests.includes(api)) bad('R7', 'API 시험이 없습니다. test/ 에서 서버를 띄워 이 주소를 불러 보세요', api);
+}
 
 // R8 비밀값 흔적(최소 검사: 실제 검사는 gitleaks가 한다)
 if (exists('.env')) bad('R8', '환경 변수 실파일(.env)은 레포에 두지 않습니다(.env.example만)');
