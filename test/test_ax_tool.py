@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, unittest, urllib.parse
+import base64, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -22,15 +22,24 @@ if a[:1] == ["up"]:
 if a[:2] == ["domain", "list"]: print("{}"); sys.exit(0)
 sys.exit(1)
 ''' % sys.executable
+FAKE_PNPM = r'''#!%s
+import os, sys, time
+if sys.argv[1] == "--version": sys.exit(not os.path.exists("package.json"))      # pnpm 은 실행한 폴더의 버전 고정을 따른다
+name = sys.argv[1] if sys.argv[1] == "install" else sys.argv[-1]
+open(os.environ["FAKE_LOG"] + ".pnpm", "a").write(os.path.basename(os.getcwd()) + ": " + " ".join(sys.argv[1:]) + "\n")
+if name == os.environ.get("FAKE_PNPM_HANG"): time.sleep(20)
+if name in os.environ.get("FAKE_PNPM_FAIL", "").split(): print("FAKE-%%s-ERROR" %% name); sys.exit(1)
+''' % sys.executable
 
 
 class T(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.d = pathlib.Path(self.tmp.name).resolve()
-        b = self.d / "bin"; b.mkdir(); (b / "railway").write_text(FAKE); (b / "railway").chmod(0o755)
+        b = self.d / "bin"; b.mkdir(); (b / "railway").write_text(FAKE); (b / "railway").chmod(0o755); (b / "pnpm").write_text(FAKE_PNPM); (b / "pnpm").chmod(0o755)
         (self.d / "state.json").write_text("[]")
         self.env = {**os.environ, "PATH": "%s%s%s" % (b, os.pathsep, os.environ["PATH"]), "AX_RAILWAY_CONFIG": str(self.d / "rw.json"), "AX_NOTICE_FILE": str(self.d / "notice.json"),
-                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01", "AX_START_FILE": str(self.d / "start.json")}
+                    "FAKE_LOG": str(self.d / "log"), "FAKE_STATE": str(self.d / "state.json"), "AX_POLL_SECONDS": "0.01", "AX_START_FILE": str(self.d / "start.json"),
+                    "PYTHONDONTWRITEBYTECODE": "1"}
 
     def tearDown(self): self.tmp.cleanup()
 
@@ -66,6 +75,42 @@ class T(unittest.TestCase):
         self.assertEqual(self.run_tool("create", "ax-no-owner")[0], 1)
 
     # ---- 점검
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "권한으로 막을 수 없는 환경")
+    def test_unreadable_folder_is_not_judged(self):
+        p = self.make("locked", {"app.py": "import flask"}); p.chmod(0o100)
+        try: c, o = self.run_tool("check", p, "--offline")
+        finally: p.chmod(0o700)
+        self.assertEqual(c, 1, o); self.assertIn("읽을 권한이 없습니다", o); self.assertNotIn("[표준]", o)
+
+    def test_aside_guard_asks_for_permission_not_install(self):
+        home = str(self.d / ".aside/runtime/home"); p = self.make("tool", {"app.py": "import flask"})
+        for cmd in (("access",), ("save", p, "--name", "ax-guard"), ("deploy", p, "--service", "web")):
+            c, o = self.run_tool(*cmd, HOME=home, USERPROFILE=home); self.assertEqual(c, 1, o); self.assertIn("모두 허용", o); self.assertNotIn("설치해야", o)
+        self.assertFalse((p / ".git").exists())
+        c, o = self.run_tool("check", p, HOME=home, USERPROFILE=home); self.assertIn("전환 필요", o); self.assertIn("폴더 연결: 확인 못 함", o); self.assertIn("모두 허용", o); self.assertIn("되돌리", o); self.assertNotIn("로그인이 필요", o)
+
+    def test_create_refuses_aside_settings_folder(self):
+        here = self.d / ".aside/u/3"; here.mkdir(parents=True)
+        r = subprocess.run([sys.executable, str(TOOL), "create", "ax-hidden", "--owner", "a@example.com"], cwd=here, env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1); self.assertIn("문서 폴더", r.stderr); self.assertEqual(list(here.iterdir()), [])
+        c, o = self.run_tool("create", "ax-seen", "--owner", "a@example.com"); self.assertIn(str(self.d / "ax-seen"), o)
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "권한으로 막을 수 없는 환경")
+    def test_find_continues_past_unreadable_folder(self):
+        locked = self.make("locked", {"app.py": "import flask"}); tool = self.make("tool", {"app.py": "import flask"}); locked.chmod(0o100)
+        try: c, o = self.run_tool("find", locked, tool)
+        finally: locked.chmod(0o700)
+        self.assertEqual(c, 0, o); self.assertIn(str(tool), o); self.assertIn("읽을 권한이 없습니다", o)
+        inner = self.make("work/locked", {"app.py": "import flask"}); near = self.make("work/tool", {"app.py": "import flask"}); inner.chmod(0)
+        try: c, o = self.run_tool("find", inner.parent)
+        finally: inner.chmod(0o700)
+        self.assertEqual(c, 0, o); self.assertIn(str(near), o)
+
+    def test_broken_pnpm_is_reported_as_reinstall(self):
+        p = self.created(); self.link(p); (self.d / "bin/pnpm").write_text("exec node pnpm.mjs\n")   # 설치 스크립트가 막힌 pnpm 은 첫 줄에 #! 가 없다
+        r = subprocess.run([sys.executable, "-c", "import importlib.util,sys;s=importlib.util.spec_from_file_location('t',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);import pathlib;print(m.code_problems(pathlib.Path(sys.argv[2])))", str(TOOL), str(p)], env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertIn("--allow-scripts=pnpm pnpm@12", r.stdout, r.stderr); self.assertNotIn("5분", r.stdout)
+
     def test_stack_detection(self):
         cases = [
             ({"requirements.txt": "streamlit\nopenpyxl\n", "app.py": "import streamlit, openpyxl, sqlite3\n"}, "Python", "Streamlit", {"SQLite", "엑셀·CSV 파일"}),
@@ -85,6 +130,39 @@ class T(unittest.TestCase):
         for i, (deps, want) in enumerate(((["next", "pg"], ["화면 틀: Next.js", "서버 틀: Next.js"]), (["react", "vite", "pg"], ["서버 틀: 없음"]), (["fastify", "pg"], ["서버 틀: Fastify"]), (["react", "react-scripts", "express", "pg"], ["화면 틀: Create React App"]))):
             s = self.check(self.make("f%d" % i, {"package.json": json.dumps({"dependencies": {k: "1" for k in deps}, "devDependencies": {"typescript": "5"}})}), "--offline")["stack"]
             self.assertEqual([x.split(" → ")[0] for x in s["convert"]], want)
+
+    def test_converted_tool_is_not_sent_back(self):
+        p = self.created(); st = lambda: self.check(p, "--offline")["stack"]
+        put = lambda f, t: ((p / f).parent.mkdir(parents=True, exist_ok=True), (p / f).write_text(t, encoding="utf-8"))
+        put("scripts/import-legacy.mjs", "import { DatabaseSync } from 'node:sqlite';\n")       # ax-convert 가 만들라고 하는 옮기기 스크립트
+        put("test/helpers/old.ts", "import { DatabaseSync } from 'node:sqlite';\nexport const sampleRows = [{ id: 1, db: DatabaseSync }];\n")
+        put("test/order.test.ts", "const sampleOrders = [{ id: 1 }];\nexport default sampleOrders;\n")
+        put("web/entities/memo/ui/MemoList.test.tsx", "const mockMemos = [{ id: 1 }];\nexport default mockMemos;\n")
+        s = st(); self.assertEqual((s["level"], s["stores"], s["review"]), ("ok", ["PostgreSQL"], []), s)
+        put("web/shared/lib/theme.ts", "export const keep = (v: string) => localStorage.setItem('theme', v);\n")
+        put("server/adapters/sheet.ts", "export const url = (id: string) => `https://sheets.googleapis.com/v4/spreadsheets.values/${id}`;\n")
+        s = st(); self.assertEqual((s["level"], s["split_data"], len(s["review"])), ("ok", False, 2), s)
+        c, o = self.run_tool("check", p, "--offline"); self.assertIn("맞음", o); self.assertIn("직접 확인: 브라우저 저장소", o); self.assertNotIn("이원화", o)
+        self.run_tool("answer", "yes"); self.link(p); self.assertEqual(self.run_tool("hook", inp=json.dumps({"cwd": str(p)})), (0, ""))
+        (p / "pnpm-lock.yaml").unlink(); put("package-lock.json", "{}")                          # 표준 틀이면 점검에 걸려도 전환이 아니라 고칠 것으로 알린다
+        s = st(); self.assertEqual((s["level"], len(s["review"]), s["adjust"]), ("adjust", 2, ["표준 점검 위반 2건"]), s)
+        c, o = self.run_tool("check", p, "--offline"); self.assertIn("일부 고쳐야 함", o); self.assertIn("[R1] 필수 파일이 없습니다: pnpm-lock.yaml", o)
+        gate = (p / "platform/gate.mjs").read_text(encoding="utf-8"); (p / "platform/gate.mjs").unlink(); self.assertEqual(st()["level"], "convert"); put("platform/gate.mjs", gate)      # 표준 틀이 아니면 예전처럼 알린다
+        (p / "package-lock.json").unlink(); put("pnpm-lock.yaml", "x"); self.assertEqual(st()["level"], "ok"); put("server/repositories/old.ts", "import { DatabaseSync } from 'node:sqlite';\nexport const db = DatabaseSync;\n")
+        s = st(); self.assertEqual(s["level"], "convert"); self.assertIn("데이터 이원화", " ".join(s["convert"]))      # 앱이 실제로 쓰면 그대로 잡는다
+        (p / "server/repositories/old.ts").unlink()
+        for f in ("server/repositories/import-old.ts", "server/repositories/test/old.ts"):      # 이름만 비슷한 앱 코드
+            put(f, "import { DatabaseSync } from 'node:sqlite';\nexport const db = DatabaseSync;\n"); self.assertEqual(st()["level"], "convert", f); (p / f).unlink()
+        pkg = json.loads((p / "package.json").read_text(encoding="utf-8")); del pkg["dependencies"]["pg"]; put("package.json", json.dumps(pkg))
+        s = st(); self.assertEqual(s["level"], "convert", s); self.assertIn("저장 방식: 구글 시트", " ".join(s["convert"]))      # PostgreSQL 없이 시트에만 저장하면 전환 대상이다
+
+    def test_unfinished_standard_check_is_not_ok(self):
+        p = self.created(); empty = self.d / "empty"; empty.mkdir()
+        self.assertIn("Node.js", " ".join(self.check(p, "--offline", PATH=str(empty))["stack"]["review"]))      # 점검하지 못한 것을 숨기지 않는다
+        old = (p / "tsconfig.json").read_text(encoding="utf-8"); (p / "tsconfig.json").write_text("// 주석\n" + old, encoding="utf-8")
+        s = self.check(p, "--offline")["stack"]; self.assertEqual((s["level"], len(s["violations"])), ("adjust", 1), s); self.assertIn("tsconfig.json", s["violations"][0])
+        (p / "tsconfig.json").write_text(old, encoding="utf-8"); (p / "OWNERS").unlink(); (p / "OWNERS").mkdir()
+        s = self.check(p, "--offline")["stack"]; self.assertEqual((s["level"], s["adjust"]), ("adjust", ["표준 점검이 중간에 멈춤"]), s)
 
     def test_railway_and_supabase_state(self):
         p = self.make("t", {"index.html": "x"})
@@ -143,8 +221,16 @@ class T(unittest.TestCase):
         p = self.created()
         c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 1); self.assertIn("연결돼 있지", o); self.link(p)
         c, o = self.run_tool("deploy", p, "--service", "s", FAKE_WORKSPACE="someone's Projects"); self.assertEqual(c, 1); self.assertIn("다른 작업 공간", o)
+        only = self.d / "only"; only.mkdir()
+        for x in ("node", "railway"): (only / x).symlink_to(shutil.which(x, path=self.env["PATH"]))
+        c, o = self.run_tool("deploy", p, "--service", "s", PATH=str(only)); self.assertEqual(c, 1); self.assertIn("pnpm 이 없거나 실행되지 않습니다", o)
+        for name, msg in (("install", "설치"), ("typecheck", "타입 검사"), ("test", "테스트")):
+            c, o = self.run_tool("deploy", p, "--service", "s", FAKE_PNPM_FAIL=name); self.assertEqual(c, 1, o); self.assertIn(msg, o); self.assertIn("FAKE-%s-ERROR" % name, o)
+        c, o = self.run_tool("deploy", p, "--service", "s", FAKE_PNPM_HANG="test", AX_CHECK_SECONDS="1"); self.assertEqual(c, 1, o); self.assertIn("끝나지 않았습니다", o)
         self.assertEqual((self.d / "state.json").read_text(), "[]")      # 거부하면 아무것도 올리지 않는다
-        c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o)
+        log = self.d / "log.pnpm"; log.unlink(); c, o = self.run_tool("deploy", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o)
+        self.assertEqual(log.read_text().splitlines(), ["ax-demo-tool: " + x for x in ("install --frozen-lockfile", "run --silent typecheck", "run --silent test")])      # 이미지와 똑같이 설치해 본다
+        self.assertIn("RUN pnpm install --frozen-lockfile\n", (p / "Dockerfile").read_text(encoding="utf-8"))
         (self.d / "state.json").write_text('[{"id":"old","status":"SUCCESS"}]')
         c, o = self.run_tool("deploy", p, "--service", "s", FAKE_END="FAILED"); self.assertEqual(c, 1); self.assertIn("배포가 실패", o)
         (p / "db/migrations/002_bad.sql").write_text("CREATE TABLE a (b bigint REFERENCES c(id));")
@@ -190,7 +276,8 @@ class T(unittest.TestCase):
         gh = self.d / "bin" / "gh"
         gh.write_text("""#!%s
 import os, sys
-if sys.argv[1:3] == ["auth", "status"]: sys.exit(int(os.environ.get("FAKE_GH_OUT", "0")))
+if sys.argv[1] == "auth": sys.exit(1)   # 쓰지 않는 계정 하나만 만료돼도 gh auth status 는 1로 끝난다
+if os.environ.get("FAKE_GH_OUT"): sys.exit(4)
 if sys.argv[2] != "user/memberships/orgs/Glowup-Rizz-Official": sys.exit(9)
 o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else 1)
 """ % sys.executable); gh.chmod(0o755)
@@ -198,7 +285,7 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         def access(**e):
             c, o = self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 3, o); return c, rows[0], rows[1], rows[2]
         c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
-        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"),
+        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"),
                             ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
                             ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
             got = access(**env); self.assertEqual(got[0], 1, env); self.assertIn(msg, got[i])
@@ -206,11 +293,46 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         text = (ROOT / "skills/ax-deploy/SKILL.md").read_text(encoding="utf-8")
         for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
 
-    def test_save(self):
-        gh, state, bare = self.d / "bin" / "gh", self.d / "repo.json", self.d / "remote.git"
+    def test_skills_tell_aside_how_to_find_programs(self):
+        for f in sorted((ROOT / "skills").glob("*/SKILL.md")):
+            t = f.read_text(encoding="utf-8")
+            if f.parent.name != "ax-aside" and any(x in t for x in ("CLAUDE_PLUGIN_ROOT", "`pnpm ", "`railway ", "`gh ")): self.assertIn("/scripts/env.sh", t, f)
+
+    @unittest.skipIf(os.name == "nt", "Windows 의 경로는 다르다")
+    def test_programs_are_found_with_aside_path(self):
+        b = self.d / ".local" / "bin"; b.mkdir(parents=True)
+        for n in ("gh", "railway"): (b / n).write_text("#!/bin/sh\nexit 4\n"); (b / n).chmod(0o755)
+        env = {**self.env, "HOME": str(self.d), "PATH": "/usr/bin:/bin"}
+        r = subprocess.run(["/bin/bash", str(ROOT / "scripts/run-py.sh"), "ax-tool.py", "access"], env=env, capture_output=True, text=True)
+        self.assertNotIn("설치해야 합니다", r.stdout, r.stderr); self.assertEqual(r.stdout.count("로그인이 필요합니다"), 2, r.stdout)
+        # 셸마다 source 한 파일의 위치를 아는 방법이 다르다. 원래 PATH 가 앞에 남아 Aside 의 Node 가 먼저 잡힌다
+        for sh in filter(shutil.which, ("bash", "zsh")):
+            r = subprocess.run([shutil.which(sh), "-c", '. "$1" && printf "%s\n%s" "$CLAUDE_PLUGIN_ROOT" "$PATH"', sh, str(ROOT / "scripts/env.sh")], env=env, cwd="/", capture_output=True, text=True)
+            root, path = r.stdout.split("\n"); self.assertEqual(root, str(ROOT), sh); self.assertTrue(path.startswith("/usr/bin:/bin:" + str(b)), path)
+
+    @unittest.skipIf(os.name == "nt", "Windows 의 경로는 다르다")
+    def test_newly_installed_pnpm_is_used_first(self):
+        old, npm, mine, guard = self.d / "old", self.d / ".aside/runtime/bin", self.d / ".local/bin", self.d / ".aside/runtime/home/.local/bin"
+        def put(d, *names):
+            d.mkdir(parents=True, exist_ok=True)
+            for n in names: (d / n).write_text("#!/bin/sh\n"); (d / n).chmod(0o755)
+        def show(*path):      # 두 번 불러와도 PATH 가 늘지 않는다
+            r = subprocess.run(["/bin/bash", "-euc", '. "$1"; a=$PATH; . "$1"; [ "$a" = "$PATH" ]; echo "$PATH"; echo "${NPM_CONFIG_PREFIX-}"; command -v pnpm; command -v node', "x", str(ROOT / "scripts/env.sh")],
+                               env={"HOME": str(self.d), "PATH": ":".join(map(str, path)) + ":/usr/bin:/bin"}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr); return r.stdout.splitlines()
+        put(old, "pnpm", "npm", "node"); put(npm, "npm", "node")
+        path, prefix, pnpm, node = show(npm, old); self.assertEqual((prefix, pnpm, node), (str(self.d / ".local"), str(old / "pnpm"), str(npm / "node")))
+        self.assertIn(str(mine), path.split(":"))      # 아직 없는 폴더도 넣어야 설치한 바로 그 명령에서 찾는다
+        put(guard, "pnpm"); self.assertEqual(show(npm, old)[2], str(guard / "pnpm"))      # '확인받기' 권한에서 설치한 것
+        put(mine, "pnpm"); self.assertEqual(show(npm, old)[2:], [str(mine / "pnpm"), str(npm / "node")])
+        path, prefix, pnpm, node = show(old); self.assertEqual((prefix, pnpm, node), ("", str(mine / "pnpm"), str(old / "node")))      # Aside 가 아닐 때
+
+    def fake_github(self, name):
+        """가짜 gh 와, github.com/test-org 를 대신하는 임시 폴더. (저장소 상태 파일, 원격 저장소, git 실행 함수)를 돌려준다."""
+        gh, state, remotes = self.d / "bin" / "gh", self.d / "repo.json", self.d / "remotes"
         gh.write_text(r'''#!%s
 import json, os, subprocess, sys
-a = sys.argv[1:]; st, bare = %r, %r
+a = sys.argv[1:]; st, remotes = %r, %r
 if os.environ.get("FAKE_GH_OUT"): sys.exit(1)
 if a[:2] == ["api", "user"]: print('{"login":"tester","id":7}'); sys.exit(0)
 if a[:2] == ["repo", "view"]:
@@ -218,33 +340,78 @@ if a[:2] == ["repo", "view"]:
     print(open(st).read()); sys.exit(0)
 if a[:2] == ["repo", "create"]:
     if os.environ.get("FAKE_NO_ORG") or "--private" not in a: sys.exit(1)
-    subprocess.run(["git", "init", "-q", "--bare", bare], check=True); open(st, "w").write('{"isPrivate": true}')
+    subprocess.run(["git", "init", "-q", "--bare", remotes + "/" + a[2].split("/")[1] + ".git"], check=True); open(st, "w").write('{"isPrivate": true}')
     sys.exit(subprocess.run(["git", "remote", "add", "origin", "https://github.com/" + a[2] + ".git"]).returncode)
 sys.exit(0)
-''' % (sys.executable, str(state), str(bare))); gh.chmod(0o755)
-        cfg = self.d / "gitconfig"; cfg.write_text('[url "%s"]\n\tinsteadOf = https://github.com/test-org/ax-demo-tool.git\n' % bare)
-        self.assertIn("`Glowup-Rizz-Official`", (ROOT / "skills/ax-save/SKILL.md").read_text(encoding="utf-8")); self.assertIn('"AX_GITHUB_ORG", "Glowup-Rizz-Official"', (ROOT / "scripts/ax-tool.py").read_text(encoding="utf-8"))  # 안내와 실제 저장 위치가 같다
+''' % (sys.executable, str(state), str(remotes))); gh.chmod(0o755)
+        cfg = self.d / "gitconfig"; cfg.write_text('[url "%s/"]\n\tinsteadOf = https://github.com/test-org/\n' % remotes)
         self.env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1", AX_GITHUB_ORG="test-org")
-        g = lambda d, *a: subprocess.run(["git", *a], cwd=d, env=self.env, capture_output=True, text=True).stdout
-        save = lambda *a, **e: self.run_tool("save", p, *a, **e)
+        return state, remotes / (name + ".git"), lambda d, *a: subprocess.run(["git", *a], cwd=d, env=self.env, capture_output=True, text=True).stdout
 
-        self.assertIn("ax-convert", self.run_tool("save", self.make("plain", {"index.html": "x"}))[1])
+    def test_save(self):
+        self.assertIn("`Glowup-Rizz-Official`", (ROOT / "skills/ax-save/SKILL.md").read_text(encoding="utf-8")); self.assertIn('"AX_GITHUB_ORG", "Glowup-Rizz-Official"', (ROOT / "scripts/ax-tool.py").read_text(encoding="utf-8"))  # 안내와 실제 저장 위치가 같다
+        state, bare, g = self.fake_github("ax-demo-tool"); save = lambda *a, **e: self.run_tool("save", p, *a, **e)
+
         p = self.created(); self.assertIn("로그인", save(FAKE_GH_OUT="1")[1])
         (p / ".env.local").write_text("DB_PASSWORD=FIXTUREpw-local\n")
         for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
+        c, o = save("--name", "ax-other"); self.assertEqual(c, 1); self.assertIn("ax-tool.json", o)      # 적은 이름을 말없이 무시하지 않는다
         self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("회사 계정", o)
         c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
         files = g(bare, "ls-tree", "-r", "--name-only", "main").split(); self.assertIn("ax-tool.json", files); self.assertNotIn(".env.local", files)
         self.assertIn("7+tester@users.noreply.github.com", g(bare, "log", "main", "--format=%ae"))
         (p / "README.md").write_text("# 바뀜\n"); c, o = save("--message", "설명 고침"); self.assertEqual(c, 0, o); self.assertEqual(g(bare, "log", "main", "-1", "--format=%s").strip(), "설명 고침")
-        self.assertEqual(save()[0], 0)                                   # 바뀐 것이 없어도 실패하지 않는다
+        c, o = save(); self.assertEqual(c, 0); self.assertNotIn("주의", o)      # 바뀐 것이 없어도 실패하지 않는다
+        (p / "README.md").write_text("# 또 바뀜\n"); c, o = save("--message", "고치는 중", FAKE_PNPM_FAIL="typecheck test"); self.assertEqual(c, 0, o)      # 저장은 막지 않고 알린다
+        self.assertIn("주의", o); self.assertIn("타입 검사", o); self.assertIn("테스트", o); self.assertEqual(g(bare, "log", "main", "-1", "--format=%s").strip(), "고치는 중")
+        (p / "OWNERS").unlink(); c, o = save("--message", "담당자 없음"); self.assertEqual(c, 0, o); self.assertIn("주의", o); self.assertIn("[R1]", o)      # 표준 점검에 실패해도 저장한다
+        self.assertEqual(g(bare, "log", "main", "-1", "--format=%s").strip(), "담당자 없음")
         state.write_text('{"isPrivate": false}'); self.assertIn("비공개 저장소가 아니", save()[1]); state.write_text('{"isPrivate": true}')
         # 지운 비밀값도 예전 기록에 있으면 막는다
         (p / "docs/z.md").write_text(POOLER % 5432); g(p, "add", "-A"); g(p, "commit", "-qm", "a"); (p / "docs/z.md").unlink()
         c, o = save(); self.assertEqual(c, 1); self.assertIn("예전 기록", o)
         g(p, "reset", "-q", "--hard", "HEAD~1"); g(p, "remote", "set-url", "origin", "https://github.com/other/repo.git"); self.assertIn("다른 저장소", save()[1])
+        g(p, "remote", "set-url", "origin", "https://github.com/test-org/ax-demo-tool.git"); g(p, "config", "remote.origin.pushurl", "https://github.com/other/repo.git"); self.assertIn("다른 저장소", save()[1])      # 올리는 주소만 다른 경우
         g(p, "remote", "remove", "origin"); self.assertIn("같은 이름", save()[1])
+
+    def test_save_any_tool(self):
+        state, bare, g = self.fake_github("ax-old-orders"); save = lambda *a, **e: self.run_tool("save", p, *a, **e)
+        p = self.make("주문 도구", {"app.py": "import streamlit, sqlite3\n", "venv/lib/a.pem": "x", "node_modules/b/c.csv": "x", "__pycache__/d.pyc": "x", ".claude/settings.local.json": "{}"})
+        for bad in ((), ("--name", "주문"), ("--name", "other-repo")): c, o = save(*bad); self.assertEqual(c, 1, bad); self.assertIn("--name", o)
+        self.assertFalse((p / ".git").exists())                          # 이름을 정하기 전에는 폴더를 건드리지 않는다
+        for home in (self.d / "Desktop", self.d / "a" / "Documents", self.d / "문서", self.d / "b" / unicodedata.normalize("NFD", "바탕 화면")):
+            home.mkdir(parents=True); c, o = self.run_tool("save", home, "--name", "ax-old-orders"); self.assertEqual(c, 1, home); self.assertIn("개인 파일", o); self.assertFalse((home / ".git").exists())
+        for home in (p, p / "venv"):                                     # 홈 폴더와 그 위
+            c, o = save("--name", "ax-old-orders", HOME=str(home), USERPROFILE=str(home)); self.assertEqual(c, 1); self.assertIn("개인 파일", o); self.assertFalse((p / ".git").exists())
+        # 표준이 아닌 도구에 흔한 비밀 파일과 키
+        jwt = lambda role: ".".join(base64.urlsafe_b64encode(x.encode()).decode().rstrip("=") for x in ('{"alg":"HS256"}', role, "signature-signature"))
+        for name, text in ((".streamlit/secrets.toml", "x"), ("token.json", "{}"), ("token.pickle", "x"), (".clasprc.json", "{}"), (".netrc", "x"), (".aws/credentials", "x"), (".ssh/config", "x")):
+            self.make("주문 도구", {name: text}); c, o = save("--name", "ax-old-orders"); self.assertEqual(c, 1, name); self.assertIn(name + ": 비밀 설정 파일", o); (p / name).unlink()
+        keys = ["GOCSPX-" + "a" * 28, "https://hooks.slack.com/services/" + "T0000/B0000/" + "x" * 24, "ntn_" + "1" * 46] + [jwt('{%s"role":"service_role"}' % pad) for pad in ("", '"ab":1,', '"abc":1,')]
+        urls = [x + "://" + y + "FIXTUREpw1@db.example.com/x" for x, y in (("postgresql+psycopg2", "a:"), ("mysql+pymysql", "a:"), ("mariadb", "a:"), ("mssql+pyodbc", "a:"), ("redis", ":"), ("rediss", "default:"))]
+        for k, kind in [(k, "서비스 키") for k in keys] + [(u, "DB 접속 주소") for u in urls]:
+            (p / "k.py").write_text("K = '%s'" % k); c, o = save("--name", "ax-old-orders"); self.assertEqual(c, 1, k); self.assertIn("k.py: " + kind, o); self.assertNotIn(k, o)
+        for name in ("orders.db-wal", "orders.sqlite3-shm", "a.db-journal", "a.parquet", "a.accdb", "a.ods"):
+            (p / name).write_text("x"); c, o = save("--name", "ax-old-orders"); self.assertEqual(c, 1, name); self.assertIn(name + ": 데이터 파일", o); (p / name).unlink()
+        with open(p / "큰 파일.bin", "wb") as f: f.truncate(100 * 1024 * 1024 + 1)
+        c, o = save("--name", "ax-old-orders"); self.assertEqual(c, 1); self.assertIn("큰 파일.bin: 100MB", o); (p / "큰 파일.bin").unlink(); self.assertEqual(g(p, "log", "--oneline"), "")      # 기록에 남기 전에 멈춘다
+        (p / "k.py").write_text("K = '%s'  # https://hooks.slack.com/services/T00000000/B00000000/%s\nU = 'postgresql://%%(user)s:%%(password)s@%%(host)s/x'" % (jwt('{"role":"anon"}'), "X" * 24))      # 공개해도 되는 키와 자리 표시
+        self.make("주문 도구", {".next/a.js": "x", "env/pyvenv.cfg": "x", "env/b.csv": "x", ".gitignore": ".env*.local\n", ".env": "A=1", ".env.sample": "A="})
+        c, o = save("--name", "ax-old-orders"); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-old-orders", o); self.assertIn("주의", o); self.assertIn("ax-convert", o)
+        self.assertEqual(sorted(g(bare, "ls-tree", "-r", "--name-only", "main").split()), [".env.sample", ".gitignore", "app.py", "k.py"])
+        (p / "app.py").write_text("import streamlit\n"); before = (p / ".gitignore").read_text(); c, o = save(); self.assertEqual(c, 0, o)      # 두 번째부터는 이름을 묻지 않는다
+        self.assertEqual((p / ".gitignore").read_text(), before); self.assertEqual(g(bare, "show", "main:app.py"), "import streamlit\n")
+        c, o = save("--name", "ax-other"); self.assertEqual(c, 1); self.assertIn("다른 저장소", o)
+        for same in (unicodedata.normalize("NFD", str(p)), str(p).upper()):      # 맥과 윈도우에서는 표기가 달라도 같은 폴더다
+            if os.path.exists(same): c, o = self.run_tool("save", same); self.assertEqual(c, 0, o)
+        # 안쪽에 다른 저장소가 있으면 내용이 올라가지 않으므로 멈춘다
+        web = self.make("주문 도구/web", {"a.js": "x"}); g(web, "init", "-q"); c, o = save(); self.assertEqual(c, 1); self.assertIn("web: 안에 다른 저장소", o)
+        g(web, "add", "-A"); g(web, "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "a"); self.assertIn("web: 안에 다른 저장소", save()[1])
+        g(p, "add", "-A"); shutil.rmtree(web / ".git"); self.assertIn("web: 안에 다른 저장소", save()[1])      # 이미 연결로 기록된 경우
+        g(p, "rm", "-qf", "--cached", "web"); c, o = save(); self.assertEqual(c, 0, o); self.assertIn("web/a.js", g(bare, "ls-tree", "-r", "--name-only", "main"))
+        sub = p / "web"; c, o = self.run_tool("save", sub, "--name", "ax-old-orders"); self.assertEqual(c, 1); self.assertIn("다른 저장소 안에", o)
+        g(p, "remote", "set-url", "origin", "https://github.com/test-org/other-repo.git"); c, o = save(); self.assertEqual(c, 1); self.assertIn("--name", o)      # 조직의 다른 저장소에는 올리지 않는다
 
     # ---- 첫 질문
     def test_first_question(self):
@@ -266,7 +433,11 @@ sys.exit(0)
         self.assertEqual(hook(self.make("docs", {"a.txt": "x"})), (0, ""))
         g = self.make("repo", {"app.py": "x"}); subprocess.run(["git", "init", "-q"], cwd=g); subprocess.run(["git", "remote", "add", "origin", "https://example.com/x"], cwd=g)
         self.assertEqual(hook(g), (0, ""))
+        # 저장만 한 도구는 전환할 때까지 계속 알리고, 조직의 다른 저장소에는 끼어들지 않는다
+        self.env["AX_GITHUB_ORG"] = "test-org"; link = lambda repo: subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/test-org/%s.git" % repo], cwd=g)
+        link("other-repo"); self.assertEqual(hook(g), (0, "")); link("ax-old-orders"); self.assertIn("Python → TypeScript", hook(g)[1])
         ok = self.created(); self.link(ok); self.assertEqual(hook(ok), (0, ""))
+        subprocess.run(["git", "init", "-q"], cwd=ok); subprocess.run(["git", "remote", "add", "origin", "https://github.com/test-org/ax-old-orders.git"], cwd=ok); self.assertEqual(hook(ok / "web"), (0, ""))
         self.assertEqual(self.run_tool("hook", inp="not json")[0], 0)
 
 

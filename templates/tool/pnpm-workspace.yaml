@@ -1,0 +1,5 @@
+# 설치할 때 실행되는 패키지 스크립트는 기본으로 막힌다. esbuild 는 실행하지 않아도 동작한다.
+allowBuilds:
+  esbuild: false
+# pnpm add 가 정확한 버전으로 적게 한다(R4).
+savePrefix: ''

@@ -22,7 +22,7 @@ description: 새 도구를 만들기 전에 업무를 정리하고 기능을 정
 
 ## 설계 제약(어기는 제안 금지)
 이 제약은 직원에게 나열해 보여 주지 않는다. 설계에 소리 없이 반영하기만 하고, 직원이 바꾸려 하거나 물을 때만 이유를 쉬운 말로 설명한다.
-- 기술 스택: TypeScript(strict), Node.js LTS(22+), 화면은 Vite + React, 서버는 Express, PostgreSQL(Supabase), 배포는 Railway. → `standards/01-tech-stack.md`
+- 기술 스택: TypeScript 7(strict), Node.js 26, 패키지 관리는 pnpm 12, 화면은 Vite + React, 서버는 Express, PostgreSQL(Supabase), 배포는 Railway. → `standards/01-tech-stack.md`
 - 계층: `http → services → repositories → domain`(+ adapters). http에서 DB 직접 호출, 계층 건너뛰기, 곳곳의 `process.env` 금지. → `standards/02-layer-boundaries.md`
 - 화면 구조: `web/`의 `app → pages → widgets → features → entities → shared`를 위에서 아래로만 가져온다. 서버 데이터는 TanStack Query, 폼은 React Hook Form, 검색·필터는 주소에 둔다. 실패를 빈 목록이나 0으로 보여 주지 않는다. → `standards/04-frontend.md`
 - 인계 가능 구조: README, OWNERS(담당자), ax-tool.json(데이터 분류·외부 연결), ARCHITECTURE·RUNBOOK 문서, 테스트, CHANGELOG. → `standards/03-handover-ready.md`

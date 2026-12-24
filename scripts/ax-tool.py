@@ -6,18 +6,19 @@
   ax-tool.py env-check <폴더>                        .env.local 이 채워졌는지, DB 주소 종류가 맞는지 본다
   ax-tool.py env-encode <폴더> [--keep-brackets]     DB 비밀번호에 든 기호를 주소에 쓸 수 있게 바꾼다(@ → %40). 여러 번 실행해도 같다
   ax-tool.py env-push <폴더> --service <이름>        .env.local 의 값을 Railway 변수로 넣는다
-  ax-tool.py deploy <폴더> --service <이름>          표준 점검 뒤 Railway 에 올리고 끝날 때까지 기다린다
+  ax-tool.py deploy <폴더> --service <이름>          표준 점검, 타입 검사, 테스트를 통과하면 Railway 에 올리고 끝날 때까지 기다린다
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
-  ax-tool.py save <폴더> [--message <설명>]          표준 점검과 비밀값 검사 뒤 회사 GitHub 비공개 저장소에 저장한다
+  ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다)
   ax-tool.py access                                  GitHub 와 Railway 에 회사 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
-import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, time
+import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, time, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOME = pathlib.Path.home()
+ASIDE_GUARD = HOME.parts[-3:] == (".aside", "runtime", "home")   # Aside 는 '확인받기' 권한일 때 홈 폴더를 바꾸고 직접 설치한 프로그램을 막는다
 RAILWAY_CONFIG = pathlib.Path(os.environ.get("AX_RAILWAY_CONFIG", str(HOME / ".railway" / "config.json")))
 NOTICE = pathlib.Path(os.environ.get("AX_NOTICE_FILE", str(HOME / ".ax" / "notice.json")))
 NOTICE_DAYS = 7
@@ -67,15 +68,20 @@ def run(args, cwd=None, inp=None, timeout=60):
     except (OSError, subprocess.TimeoutExpired): return None, ""
 
 
-def folder(arg):
+def folder(arg, skip=False):
     d = pathlib.Path(arg).expanduser().resolve()
     if not d.is_dir(): die("폴더가 없습니다: %s" % arg)
+    try: os.listdir(d)
+    except OSError:
+        msg = "폴더를 읽을 권한이 없습니다: %s%s" % (arg, "\n      문서나 다운로드 폴더로 복사하면 읽을 수 있습니다" if ASIDE_GUARD else "")
+        if not skip: die(msg)
+        print("건너뜀: " + msg, file=sys.stderr); return None
     return d
 
 
 # ---------- 찾기
 def is_tool_dir(d):
-    return any((d / m).is_file() for m in MARKERS)
+    return any(os.path.isfile(d / m) for m in MARKERS)
 
 
 def find(roots, depth=4):
@@ -158,6 +164,7 @@ def railway_link(d):
 
 def railway_state(d, offline):
     r = {"linked": False, "deployed": None, "status": None, "project": None, "domains": [], "open_to_anyone": None, "supabase": None, "note": ""}
+    if ASIDE_GUARD: r["linked"] = None; r["note"] = "Aside 권한이 '확인받기'라 확인하지 못했습니다. 배포 상태까지 보려면 '모두 허용'으로 바꾸고 다시 점검하세요. 끝나면 '확인받기'로 되돌리세요"; return r
     link = railway_link(d)
     if link: r["linked"] = True; r["project"] = link[1].get("name")
     if offline: return r
@@ -217,11 +224,18 @@ def safe_url(url):
 
 
 # ---------- 기술 스택
+TEST_DIRS = {"test", "tests", "__tests__"}
+
+
 def scan_code(d, max_files=400):
+    """앱이 실제로 쓰는 코드만 읽는다. 테스트와 기존 데이터를 옮기는 스크립트(scripts/import-*)는 뺀다."""
     text, exts, n = [], {}, 0
     for base, dirs, files in os.walk(d):
-        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP]
+        # 안쪽의 test 폴더는 "시험"을 다루는 업무 코드일 수 있다
+        skip = SKIP | (TEST_DIRS if pathlib.Path(base) == d else {"__tests__"})
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in skip]
         for f in files:
+            if re.search(r"\.(test|spec)\.", f) or (f.startswith("import-") and pathlib.Path(base) == d / "scripts"): continue
             e = os.path.splitext(f)[1].lower()
             if e in CODE and f != "check-standards.mjs":   # 점검기 안의 금지 목록을 사용 흔적으로 보지 않는다
                 exts[e] = exts.get(e, 0) + 1; n += 1
@@ -235,6 +249,7 @@ DB_SIGNS = [
     ("구글 시트", r"SpreadsheetApp|spreadsheets\.values|\bgspread\b"), ("엑셀·CSV 파일", r"\bopenpyxl\b|\.to_csv\(|\.to_excel\("),
     ("브라우저 저장소(localStorage)", r"localStorage\.setItem|indexedDB\.open"),
 ]
+MAY_BE_FINE = {"구글 시트", "브라우저 저장소(localStorage)"}
 
 
 # 표준 틀이 아닌 도구의 DB 구조에서 꼭 고쳐야 하는 것. SQL 파일, Prisma, ORM 코드를 함께 본다
@@ -253,7 +268,7 @@ STD_FRONT = "Vite + React"
 def schema_issues(d):
     text = []
     for base, dirs, files in os.walk(d):
-        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP | {"test", "tests", "__tests__"}]
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP | TEST_DIRS]
         if pathlib.Path(base) == d / "db" and "migrations" in dirs: dirs.remove("migrations")   # 표준 점검(R10)이 본다
         for f in files:
             e = os.path.splitext(f)[1].lower()
@@ -287,8 +302,14 @@ def stack_state(d):
     if "pg" in deps or re.search(r"psycopg|asyncpg|['\"]postgres['\"]", hay): stores.insert(0, "PostgreSQL")
     if "@supabase/supabase-js" in deps or re.search(r"\bfrom supabase\b|supabase\.createClient", hay): stores.insert(0, "Supabase API")
 
-    convert, adjust = [], []
-    if lang != "TypeScript": convert.append("언어: %s → TypeScript(Node.js 22 이상)" % lang)
+    convert, adjust, review = [], [], []
+    code, out = run_checker(d) if lang == "TypeScript" else (None, "")
+    gate = read(d / "platform" / "gate.mjs")
+    if tool_name(d) and "LOGIN_ISSUER" in gate and "PostgreSQL" in stores:
+        # 표준 틀은 업무 데이터를 PostgreSQL 에 두므로, 화면 설정이나 외부 자료 읽기일 수 있는 것은 사람이 본다
+        review = ["%s 사용 → 업무 데이터를 따로 저장하는 곳이 아닌지" % s for s in stores if s in MAY_BE_FINE]
+        stores = [s for s in stores if s not in MAY_BE_FINE]
+    if lang != "TypeScript": convert.append("언어: %s → TypeScript(Node.js 26)" % lang)
     if lang in ("TypeScript", "JavaScript"):
         if front and front != STD_FRONT: convert.append("화면 틀: %s → %s" % (front, STD_FRONT))
         if back != "Express" and (back or front): convert.append("서버 틀: %s → Express" % (back or ("Next.js" if front == "Next.js" else "없음")))
@@ -302,22 +323,38 @@ def stack_state(d):
     if ui_only: convert.append("저장 기능 없음: 화면만 있는 도구로 보임%s → 화면을 분석해 표를 설계하고 실제 저장으로 연결" % ("(예시 데이터 사용)" if mock else ""))
     elif mock: adjust.append("예시 데이터(mock)가 코드에 남아 있음 → 실제 저장된 데이터로 교체")
     schema = schema_issues(d); adjust += schema
-    gate = read(d / "platform" / "gate.mjs")
     if "LOGIN_ISSUER" not in gate: adjust.append("접속 잠금이 %s" % ("옛 방식입니다 → 회사 로그인으로 교체" if "AX_ALB_ARN" in gate or "TOOL_PASSWORD" in gate else "없습니다 → 회사 로그인 추가"))
-    if lang == "TypeScript":
-        code, out = run_checker(d)
-        if code not in (0, None): adjust.append("표준 점검 위반 %d건" % len(re.findall(r"^ - \[R", out, re.M)))
+    broken = re.findall(r"^ - (\[R.*)", out, re.M) if code else []
+    if broken: adjust.append("표준 점검 위반 %d건" % len(broken))
+    elif code: adjust.append("표준 점검이 중간에 멈춤")
+    elif code is None and lang == "TypeScript": review.append("표준 점검을 하지 못함(Node.js 26 이 필요합니다)")
     level = "convert" if convert else "adjust" if adjust else "ok"
-    return {"level": level, "language": lang, "framework": web, "stores": stores, "ui_only": ui_only, "mock_data": mock, "split_data": len(places) > 1, "schema": schema, "convert": convert, "adjust": adjust}
+    return {"level": level, "language": lang, "framework": web, "stores": stores, "ui_only": ui_only, "mock_data": mock, "split_data": len(places) > 1, "schema": schema, "convert": convert, "adjust": adjust, "review": review, "violations": broken}
 
 
-def run_checker(d):
-    exe = shutil.which("node")
+def run_merged(args, cwd=None, timeout=60):
+    """run 과 같지만 오류 출력도 함께 돌려준다."""
+    exe = shutil.which(args[0])
     if not exe: return None, ""
     try:
-        r = subprocess.run([exe, str(ROOT / "templates" / "tool" / "scripts" / "check-standards.mjs"), str(d)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, encoding="utf-8", errors="replace")
+        r = subprocess.run([exe] + args[1:], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, encoding="utf-8", errors="replace")
         return r.returncode, r.stdout
     except (OSError, subprocess.TimeoutExpired): return None, ""
+
+
+def run_checker(d): return run_merged(["node", str(ROOT / "templates" / "tool" / "scripts" / "check-standards.mjs"), str(d)])
+
+
+def code_problems(d):
+    """설치(이미지와 같은 명령), 타입 검사, 테스트의 문제 목록. 확인하지 못한 것도 문제로 돌려준다."""
+    if run(["pnpm", "--version"], cwd=d)[0] != 0: return ["pnpm 이 없거나 실행되지 않습니다. npm install -g --allow-scripts=pnpm pnpm@12 로 설치하세요"]
+    out = []
+    for name, args in (("설치", "install --frozen-lockfile"), ("타입 검사", "run --silent typecheck"), ("테스트", "run --silent test")):
+        code, text = run_merged(["pnpm"] + args.split(), cwd=d, timeout=float(os.environ.get("AX_CHECK_SECONDS", "300")))
+        if code is None: out.append("%s(pnpm %s): 실행하지 못했거나 5분 안에 끝나지 않았습니다" % (name, args))
+        elif code != 0: out.append("%s(pnpm %s): 실패\n%s" % (name, args, "\n".join(text.splitlines()[-40:])))
+        if out and name == "설치": break
+    return out
 
 
 def other_hosts(d):
@@ -344,7 +381,7 @@ def cmd_check(d, as_json, offline):
     print("[도구] %s" % r["name"])
     print("[기술] %s%s / 저장: %s" % (s["language"], " + " + s["framework"] if s["framework"] else "", ", ".join(s["stores"]) or "찾지 못함"))
     print("[표준] " + {"ok": "맞음", "adjust": "일부 고쳐야 함", "convert": "전환 필요"}[s["level"]])
-    for x in s["convert"] + s["adjust"]: print("  - " + x)
+    for x in s["convert"] + s["adjust"] + s["violations"] + ["직접 확인: " + x for x in s["review"]]: print("  - " + x)
     print("[Railway] 폴더 연결: %s / 배포됨: %s%s" % (yn(rw["linked"]), yn(rw["deployed"]), " (최근 상태 %s)" % rw["status"] if rw["status"] else ""))
     for x in rw["domains"]: print("  - 주소: https://" + x)
     if rw["note"]: print("  - " + rw["note"])
@@ -357,11 +394,21 @@ def cmd_check(d, as_json, offline):
 
 
 # ---------- 만들기
+TOOL_NAME = r"ax-[a-z0-9-]{2,40}"
+
+
+def tool_name(d):
+    """ax-tool.json 에 적힌 올바른 도구 이름. 표준 틀이 아니면 빈 글자."""
+    t = load_json(d / "ax-tool.json").get("tool_id")
+    return t if isinstance(t, str) and re.fullmatch(TOOL_NAME, t) else ""
+
+
 def cmd_create(name, owner):
-    if not re.fullmatch(r"ax-[a-z0-9-]{2,40}", name): die("이름은 'ax-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: %s" % name)
+    if not re.fullmatch(TOOL_NAME, name): die("이름은 'ax-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: %s" % name)
     if not owner or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner): die("담당자 이메일이 필요합니다(--owner 이메일)")
     dest = pathlib.Path.cwd() / name
-    if dest.exists(): die("이미 같은 이름의 폴더가 있어 그대로 둡니다: ./%s" % name)
+    if ".aside" in dest.parts: die("Aside 의 설정 폴더 안이라 만들지 않았습니다. 문서 폴더나 원본 도구가 있는 폴더로 옮겨 다시 하세요")
+    if dest.exists(): die("이미 같은 이름의 폴더가 있어 그대로 둡니다: %s" % dest)
     shutil.copytree(ROOT / "templates" / "tool", dest, ignore=shutil.ignore_patterns("node_modules", "dist", ".env.local"))
     for p in dest.rglob("*"):
         if not p.is_file(): continue
@@ -371,8 +418,8 @@ def cmd_create(name, owner):
         n = s.replace("__TOOL_ID__", name).replace("__OWNER__", owner.lower())
         if n != s:
             with open(p, "w", encoding="utf-8", newline="") as f: f.write(n)   # Windows 에서 줄바꿈이 바뀌지 않게
-    print("도구 폴더를 만들었습니다: ./%s" % name)
-    print("다음: ax-tool.json 의 purpose(하는 일)와 dept(부서)를 채우고, 폴더 안에서 npm ci 를 실행하세요.")
+    print("도구 폴더를 만들었습니다: %s" % dest)
+    print("다음: ax-tool.json 의 purpose(하는 일)와 dept(부서)를 채우고, 폴더 안에서 pnpm install 을 실행하세요.")
     return 0
 
 
@@ -380,11 +427,13 @@ def cmd_create(name, owner):
 def env_local(d): return d / ".env.local"
 
 
-def ensure_ignored(d):
-    ignored = any(re.fullmatch(r"\.env(\*|\.\*|\.local|\*\.local|\.\*\.local)", l.strip()) for l in read(d / ".gitignore").splitlines())
-    if not ignored:
-        with open(d / ".gitignore", "a", encoding="utf-8", newline="") as f: f.write("\n.env*\n!.env.example\n")
-        print(".gitignore 에 비밀 설정 파일을 올리지 않는 줄을 추가했습니다")
+def ensure_ignored(d, extra=()):
+    lines = [l.strip() for l in read(d / ".gitignore").splitlines()]
+    add = [] if ".env*" in lines else [".env*", "!.env.example", "!.env.sample", "!.env.template"]
+    add += [x for x in dict.fromkeys(extra) if x.strip("/") not in [l.strip("/") for l in lines]]
+    if add:
+        with open(d / ".gitignore", "a", encoding="utf-8", newline="") as f: f.write("\n" + "\n".join(add) + "\n")
+        print(".gitignore 에 저장소에 올리지 않을 것을 추가했습니다: " + ", ".join(add))
 
 
 def cmd_env_init(d):
@@ -486,9 +535,12 @@ def cmd_deploy(d, service, timeout=900):
     if "LOGIN_ISSUER" not in read(d / "platform" / "gate.mjs"): die("접속 잠금(platform/gate.mjs)이 없거나 옛 방식이라 올리지 않습니다. 먼저 ax-convert 로 전환하세요")
     if "platform/gate.mjs" not in read(d / "Dockerfile"): die("Dockerfile 이 접속 잠금을 거치지 않습니다. 표준 틀의 Dockerfile 을 쓰세요")
     code, out = run_checker(d)
-    if code is None: die("Node.js 22 이상이 필요합니다")
+    if code is None: die("Node.js 26 이 필요합니다")
     if code != 0: die("표준 점검을 통과하지 못했습니다\n" + out)
     need_railway(d)
+    print("설치, 타입 검사, 테스트를 합니다", flush=True)
+    bad = code_problems(d)
+    if bad: die("올리지 않았습니다\n" + "\n".join(bad))
     before = {x["id"] for x in (deployments(d, service) or [])}
     if run(["railway", "up", "--detach"] + svc(service), cwd=d, timeout=300)[0] != 0: die("Railway 에 올리지 못했습니다. railway status 로 프로젝트와 서비스를 확인하세요")
     print("올렸습니다. 빌드를 기다립니다(보통 몇 분)", flush=True)
@@ -522,12 +574,14 @@ def cmd_verify(d, url):
 
 # ---------- 세션 시작 알림(인터넷을 쓰지 않고, 파일도 도구 폴더에는 쓰지 않는다)
 # ---------- 저장소에 저장
-SECRET_NAME = re.compile(r"(^|/)(\.env(\..+)?|client_secret[^/]*|credentials[^/]*\.json|service[-_]?account[^/]*\.json|id_(rsa|ed25519)|[^/]+\.(pem|p12|pfx|key))$|(^|/)secrets/", re.I)
-DATA_NAME = re.compile(r"\.(xlsx?|xlsm|csv|tsv|sqlite3?|db|dump|bak)$", re.I)
+SECRET_NAME = re.compile(r"(^|/)(\.env(\..+)?|client_secret[^/]*|credentials[^/]*\.json|token\.(json|pickle)|secrets\.toml|\.clasprc\.json|\.netrc|\.aws/credentials|service[-_]?account[^/]*\.json|id_(rsa|ed25519)|[^/]+\.(pem|p12|pfx|key))$|(^|/)(secrets|\.ssh)/", re.I)
+DATA_NAME = re.compile(r"\.(xlsx?|xls[bm]|ods|csv|tsv|parquet|accdb|mdb|sqlite3?|db|dump|bak)(-(wal|shm|journal))?$", re.I)
+SERVICE_ROLE = "c2VydmljZV9yb2xl|NlcnZpY2Vfcm9sZ|zZXJ2aWNlX3JvbG"   # base64 로 적힌 service_role(자리 맞춤 세 가지). 공개해도 되는 anon 키는 막지 않는다
 SECRET_TEXT = [
-    ("DB 접속 주소", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^\s:/@\"'`<>${}]+:(?!\[|\$|<|\{)[^\s@\"'`<>]{6,}@(?!localhost|127\.0\.0\.1)", re.I)),
+    ("DB 접속 주소", re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mssql|mongodb|rediss?)(?:\+\w+)?://[^\s:/@\"'`<>${}]*:(?!\[|\$|<|\{|%\()[^\s@\"'`<>]{6,}@(?!localhost|127\.0\.0\.1)", re.I)),
     ("비공개 키", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
-    ("서비스 키", re.compile(r"\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{40,}|xox[abprs]-[A-Za-z0-9-]{20,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|AIza[\w-]{35}|sb_secret_[\w-]{20,}|sbp_[0-9a-f]{40})")),
+    ("서비스 키", re.compile(r"\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{40,}|xox[abprs]-[A-Za-z0-9-]{20,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|AIza[\w-]{35}|sb_secret_[\w-]{20,}|sbp_[0-9a-f]{40}|GOCSPX-[\w-]{20,}|ntn_[A-Za-z0-9]{40,}"
+                         r"|https://hooks\.slack\.com/services/T\w+/B\w+/(?!X+\b)\w{20,}|eyJ[\w-]+\.[\w-]*(?:%s)[\w-]*\.[\w-]+)" % SERVICE_ROLE)),
 ]
 
 
@@ -546,9 +600,13 @@ def save_blockers(d):
     if code != 0: return ["파일 목록을 확인하지 못했습니다"]
     out = []
     for f in sorted(set(x for x in listed.split("\0") if x)):
-        if is_secret_file(f): out.append("%s: 비밀 설정 파일" % f)
+        p = d / f
+        if p.is_dir() and not p.is_symlink(): out.append("%s: 안에 다른 저장소(.git)가 있어 내용이 저장되지 않음" % f.rstrip("/"))
+        elif is_secret_file(f): out.append("%s: 비밀 설정 파일" % f)
         elif DATA_NAME.search(f): out.append("%s: 데이터 파일(실제 업무 자료일 수 있음)" % f)
-        elif (d / f).is_file(): out += ["%s: %s" % (f, k) for k in secret_kinds(read(d / f, 5_000_000))]
+        elif p.is_file():
+            if p.stat().st_size > 100 * 1024 * 1024: out.append("%s: 100MB 가 넘어 GitHub 이 받지 않음" % f)
+            out += ["%s: %s" % (f, k) for k in secret_kinds(read(p, 5_000_000))]
     if git(d, "rev-parse", "-q", "--verify", "HEAD")[0] == 0:
         # 지금은 지웠어도 예전 기록에 남아 있으면 함께 올라간다
         code, names = git(d, "-c", "core.quotePath=false", "log", "--name-only", "--format=", "HEAD")
@@ -559,24 +617,36 @@ def save_blockers(d):
     return out
 
 
-def cmd_save(d, message):
-    tool = load_json(d / "ax-tool.json").get("tool_id")
-    if not tool or not re.fullmatch(r"ax-[a-z0-9-]{2,40}", tool): die("회사 표준 도구가 아닙니다. 먼저 ax-convert 로 전환하세요")
-    code, out = run_checker(d)
-    if code is None: die("Node.js 22 이상이 필요합니다")
-    if code != 0: die("표준 점검을 통과하지 못했습니다\n" + out)
+GENERATED = ("node_modules/", ".next/", "venv/", ".venv/", "__pycache__/", ".claude/")
+PERSONAL = re.compile(r"desktop|documents|downloads|onedrive.*|바탕 화면|문서|다운로드", re.I)
+
+
+def saved_name(d):
+    """회사 저장소에 저장한 도구의 이름. 저장한 적이 없거나 조직의 다른 저장소면 빈 글자."""
+    m = re.search(r"github\.com[:/]%s/(.+?)(\.git)?/?$" % re.escape(ORG), git(d, "config", "--get", "remote.origin.url")[1].strip(), re.I)
+    return m.group(1) if m and re.fullmatch(TOOL_NAME, m.group(1)) else ""
+
+
+def cmd_save(d, name, message):
     if not shutil.which("git"): die("Git 이 없습니다")
+    home = HOME.resolve()
+    if d == home or d in home.parents or PERSONAL.fullmatch(unicodedata.normalize("NFC", d.name)): die("개인 파일이 모이는 폴더라 저장하지 않습니다. 도구만 든 폴더를 적으세요")
+    standard = tool = tool_name(d)
+    if standard and name and name != standard: die("이 도구의 이름은 ax-tool.json 에 적힌 %s 입니다. --name 을 빼고 다시 하세요" % standard)
+    if not standard:
+        tool = name or saved_name(d)
+        if not re.fullmatch(TOOL_NAME, tool): die("저장할 이름이 필요합니다. 'ax-'로 시작하는 소문자·숫자·하이픈 이름을 --name 으로 적으세요(예: --name ax-order-list)")
     if not shutil.which("gh"): die("GitHub 명령 도구(gh)가 없습니다")
     me = load_text(run(["gh", "api", "user"])[1])
     if not me.get("login"): die("GitHub 로그인이 필요합니다(gh auth login)")
 
-    code, top = git(d, "rev-parse", "--show-toplevel")
-    if code == 0 and pathlib.Path(top.strip()).resolve() != d: die("다른 저장소 안에 있는 폴더입니다. 도구 폴더를 그 저장소 밖으로 옮기세요")
+    code, inner = git(d, "rev-parse", "--show-prefix")
+    if code == 0 and inner.strip(): die("다른 저장소 안에 있는 폴더입니다. 도구 폴더를 그 저장소 밖으로 옮기세요")
     if code != 0 and (git(d, "init", "-q")[0] != 0 or git(d, "symbolic-ref", "HEAD", "refs/heads/main")[0] != 0): die("저장소를 준비하지 못했습니다")
-    ensure_ignored(d)
-    repo = "%s/%s" % (ORG, tool); origin = git(d, "config", "--get", "remote.origin.url")[1].strip()
-    if origin and not re.search(r"github\.com[:/]%s(\.git)?/?$" % re.escape(repo), origin, re.I): die("이미 다른 저장소와 연결돼 있어 바꾸지 않았습니다. 개발팀에 문의하세요")
+    repo = "%s/%s" % (ORG, tool); origin = git(d, "config", "--get-regexp", r"^remote\.origin\.(push)?url$")[1].split()[1::2]
+    if not all(re.search(r"github\.com[:/]%s(\.git)?/?$" % re.escape(repo), x, re.I) for x in origin): die("이미 다른 저장소와 연결돼 있어 바꾸지 않았습니다. 개발팀에 문의하세요")
     if git(d, "symbolic-ref", "-q", "HEAD")[0] != 0: die("작업 중인 브랜치가 없습니다. 개발팀에 문의하세요")
+    ensure_ignored(d, () if standard else GENERATED + tuple(p.parent.name + "/" for p in d.glob("*/pyvenv.cfg")))
     bad = save_blockers(d)
     if bad: die("올리면 안 되는 내용이 있어 저장하지 않았습니다:\n - " + "\n - ".join(bad))
 
@@ -595,7 +665,12 @@ def cmd_save(d, message):
         die("회사 조직(%s)에 저장소를 만들지 못했습니다. 팀장에게 받은 회사 계정으로 로그인했는지 확인하세요(access 명령)" % ORG)
     if git(d, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "-q", "-u", "origin", "HEAD", timeout=300)[0] != 0:
         die("저장소에 올리지 못했습니다. 다른 곳에서 먼저 바뀐 내용이 있거나 권한이 없을 수 있습니다. 강제로 덮어쓰지 마세요")
-    print("저장했습니다(비공개): https://github.com/" + repo)
+    print("저장했습니다(비공개): https://github.com/" + repo, flush=True)
+    code, out = run_checker(d) if standard else (None, "")
+    if not standard: bad = ["회사 표준 도구가 아닙니다. 배포하려면 먼저 ax-convert 로 전환하세요"]
+    elif code is None: bad = ["표준 점검을 하지 못했습니다. Node.js 26 이 필요합니다"]
+    else: bad = ["표준 점검을 통과하지 못했습니다\n" + out] if code else code_problems(d)
+    if bad: print("주의: 저장은 됐지만 이대로는 배포할 수 없습니다\n" + "\n".join(bad))
     return 0
 
 
@@ -606,9 +681,9 @@ SUPABASE_ORG = "DevloperRizz"   # 화면에 나오는 철자 그대로다
 
 def github_access():
     if not shutil.which("gh"): return "todo", "GitHub 명령 도구(gh)를 설치해야 합니다"
-    if run(["gh", "auth", "status", "--hostname", "github.com"])[0] != 0: return "todo", "로그인이 필요합니다(gh auth login --web)"
     code, out = run(["gh", "api", "user/memberships/orgs/" + ORG])
     m = load_text(out)
+    if code == 4 or str(m.get("status")) == "401": return "todo", "로그인이 필요합니다(gh auth login --web)"
     if code == 0 and m.get("state") == "active": return "ok", "회사 계정입니다"
     if code == 0 or str(m.get("status")) == "404": return "other", OTHER_ACCOUNT
     return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
@@ -656,8 +731,8 @@ def cmd_hook():
         return 0
     if d == HOME or not d.is_dir() or not is_tool_dir(d) or (d / ".claude-plugin").exists(): return 0
     ours = (d / "ax-tool.json").exists()
-    # 원격 저장소가 있는 개발팀 프로젝트에는 끼어들지 않는다
-    if not ours and run(["git", "remote"], cwd=d, timeout=5)[1].strip(): return 0
+    # 원격 저장소가 있는 개발팀 프로젝트에는 끼어들지 않는다. 전환 전에 저장만 한 도구는 계속 알린다
+    if not ours and run(["git", "remote"], cwd=d, timeout=5)[1].strip() and not ((d / ".git").exists() and saved_name(d)): return 0
     s = stack_state(d); link = railway_link(d)
     if s["level"] == "ok" and link: return 0
     lines = s["convert"] + s["adjust"] + ([] if link else ["이 컴퓨터에서 Railway 에 연결된 기록이 없음"])
@@ -690,19 +765,21 @@ def main(argv):
     if c == "hook":
         try: return cmd_hook()
         except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
-    owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); message = opt(a, "--message")
+    owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); name, message = opt(a, "--name"), opt(a, "--message")
     as_json, offline, keep = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets")
     if c == "find":
-        found = find([folder(x) for x in a] or [pathlib.Path.cwd()])
+        found = find([d for d in (folder(x, skip=True) for x in a) if d] if a else [pathlib.Path.cwd()])
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
+    if ASIDE_GUARD and c in ("access", "save", "env-push", "deploy"):
+        die("Aside 권한이 '확인받기'라 GitHub 와 Railway 를 쓸 수 없습니다. 이 작업의 권한을 '모두 허용'으로 바꾼 뒤 다시 하세요. 프로그램이 없다는 뜻이 아니니 새로 설치하지 마세요. '모두 허용'에서는 묻지 않고 모든 파일을 고칠 수 있으니 끝나면 '확인받기'로 되돌리세요")
     if c == "access" and not a: return cmd_access()
     if len(a) != 1: print(__doc__); return 2
     if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])
     d = folder(a[0])
-    if c == "save": return cmd_save(d, message)
+    if c == "save": return cmd_save(d, name, message)
     if c == "check": return cmd_check(d, as_json, offline)
     if c == "env-init": return cmd_env_init(d)
     if c == "env-check": return cmd_env_check(d)

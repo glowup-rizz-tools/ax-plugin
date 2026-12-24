@@ -1,4 +1,4 @@
-// 데이터베이스 연결 확인(읽기만). 주소와 비밀번호는 출력하지 않는다. 사용: npm run db:check
+// 데이터베이스 연결 확인(읽기만). 주소와 비밀번호는 출력하지 않는다. 사용: pnpm run db:check
 import fs from 'node:fs';
 import pg from 'pg';
 

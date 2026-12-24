@@ -1,6 +1,6 @@
 # 구조와 경계
 
-규칙 전문은 ax-plugin 저장소의 `standards/`에 있고, `npm run lint`가 확인합니다.
+규칙 전문은 ax-plugin 저장소의 `standards/`에 있고, `pnpm run lint`가 확인합니다.
 
 ## 서버 (`server/`) — 표준 2, 점검 R6
 | 계층 | 위치 | 할 일 | 가져올 수 있는 것 |

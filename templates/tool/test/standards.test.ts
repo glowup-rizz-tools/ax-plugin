@@ -8,15 +8,15 @@ import { spawnSync } from 'node:child_process';
 
 type Files = Record<string, string | null>;
 const CHECKER = path.resolve(import.meta.dirname, '../scripts/check-standards.mjs');
-const PKG = { engines: { node: '>=22.22' }, scripts: { typecheck: 'tsc', lint: 'node x', test: 'node --test', start: 'node x' }, dependencies: { pg: '8.23.1', express: '5.3.0', typescript: '5.9.3' } };
+const PKG = { packageManager: 'pnpm@12.30.1', engines: { node: '>=26 <27' }, devEngines: { runtime: { name: 'node', version: '>=26 <27', onFail: 'error' } }, scripts: { typecheck: 'tsc', lint: 'node x', test: 'node --test', start: 'node x' }, dependencies: { pg: '8.23.1', express: '5.3.0', typescript: '7.1.2' } };
 const SCREEN_PKG = { ...PKG, devDependencies: { react: '19.3.1', 'react-router': '8.5.5', vite: '8.4.5', '@tanstack/react-query': '5.108.9' } };
 
 // 화면이 없는 도구의 최소 모양
 const SERVER_BASE: Files = {
   'README.md': '# x\n', OWNERS: 'owner: a@b.com\n', 'CHANGELOG.md': '- x\n', '.env.example': 'PORT=3000\n',
-  'docs/ARCHITECTURE.md': '# a\n', 'docs/RUNBOOK.md': '# r\n', 'package-lock.json': '{}\n',
-  'ax-tool.json': JSON.stringify({ tool_id: 'ax-demo', owner: 'a@b.com', dept: 'dev', purpose: '시험', data_classes: [], external_connections: [], stack: { node: '22' } }),
-  Dockerfile: 'FROM node:22-alpine AS build\nWORKDIR /app\nFROM node:22-alpine\nUSER node\nCMD ["node", "x.js"]\n',
+  'docs/ARCHITECTURE.md': '# a\n', 'docs/RUNBOOK.md': '# r\n', 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n", 'pnpm-workspace.yaml': 'allowBuilds: {}\n',
+  'ax-tool.json': JSON.stringify({ tool_id: 'ax-demo', owner: 'a@b.com', dept: 'dev', purpose: '시험', data_classes: [], external_connections: [], stack: { node: '26' } }),
+  Dockerfile: 'FROM node:26-alpine AS build\nWORKDIR /app\nFROM node:26-alpine\nUSER node\nCMD ["node", "x.js"]\n',
   'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true } }),
   'package.json': JSON.stringify(PKG),
   'server/config.ts': 'export const port = 3000;\n',
@@ -78,14 +78,44 @@ test('올바른 도구는 통과한다. 화면이 없으면 R9 를 건너뛴다'
 
 test('R4: 표준 기술이 빠지거나 다른 기술이 섞이거나 버전을 고정하지 않으면 실패한다', () => {
   const pkg = (dependencies: object) => ({ 'package.json': JSON.stringify({ ...SCREEN_PKG, dependencies }) });
-  expectFail('R4', pkg({ typescript: '5.9.3' }), /빠졌습니다: express/);
+  expectFail('R4', pkg({ typescript: '7.1.2' }), /빠졌습니다: express/);
   expectFail('R4', { 'package.json': JSON.stringify(PKG) }, /빠졌습니다: vite/);
   expectFail('R4', pkg({ ...PKG.dependencies, next: '16.5.1' }), /표준 기술이 아닌 패키지입니다: next/);
   expectFail('R4', pkg({ ...PKG.dependencies, express: '^5.3.0' }), /정확히 고정/);
 });
 
+test('R4: TypeScript 는 7 이상만 통과한다', () => {
+  const pkg = (typescript: string) => ({ 'package.json': JSON.stringify({ ...SCREEN_PKG, dependencies: { ...PKG.dependencies, typescript } }) });
+  for (const v of ['5.9.3', '6.0.2']) expectFail('R4', pkg(v), /typescript 는 7 이상/);
+  for (const v of ['7.0.2', '10.0.0']) expectPass(SCREEN_BASE, pkg(v));
+});
+
+test('R4: tsconfig.json 을 읽지 못하면 이유를 알린다', () => {
+  expectFail('R4', { 'tsconfig.json': '// 주석\n{ "compilerOptions": { "strict": true } }' }, /tsconfig\.json 을 읽지 못했습니다/);
+});
+
+test('R4: Node.js 는 26 만 통과한다', () => {
+  const pkg = (change: object) => ({ 'package.json': JSON.stringify({ ...SCREEN_PKG, ...change }) });
+  for (const node of [undefined, '>=22.22', '>=24 <25', '>=26', '>=26 <28', '26 || 27']) expectFail('R4', pkg({ engines: { node } }), /engines\.node/);
+  for (const runtime of [undefined, { ...PKG.devEngines.runtime, version: '>=22' }, { ...PKG.devEngines.runtime, onFail: 'warn' }]) expectFail('R4', pkg({ devEngines: { runtime } }), /devEngines\.runtime/);
+  for (const v of ['22', '24', '25', '27', '260']) expectFail('R5', { Dockerfile: `FROM node:${v}-alpine\nUSER node\n` }, /node:26/);
+  expectFail('R5', { Dockerfile: 'FROM node:26-alpine AS build\nFROM node:22-alpine\nUSER node\n' }, /node:26/);
+  for (const v of ['26', '26-alpine', '26.15.1-alpine']) expectPass(SCREEN_BASE, { Dockerfile: `FROM node:${v}\nUSER node\n` });
+});
+
+test('패키지 관리는 pnpm 12 만 통과한다', () => {
+  const pkg = (packageManager?: string) => ({ 'package.json': JSON.stringify({ ...SCREEN_PKG, packageManager }) });
+  for (const v of [undefined, 'npm@11.0.0', 'pnpm@11.5.1', 'pnpm@13.0.0', 'pnpm@120.0.0', 'pnpm@latest', 'pnpm@12']) expectFail('R4', pkg(v), /packageManager/);
+  for (const v of ['pnpm@12.30.1', 'pnpm@12.31.0', 'pnpm@12.30.1+sha512.ab12']) expectPass(SCREEN_BASE, pkg(v));
+  for (const f of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) expectFail('R1', { [f]: null }, new RegExp(`없습니다: ${f}`));
+  for (const f of ['package-lock.json', 'yarn.lock']) expectFail('R1', { [f]: '{}\n' }, /pnpm 을 씁니다/);
+  const image = (line: string) => ({ Dockerfile: `FROM node:26-alpine\n${line}\nUSER node\n` });
+  for (const line of ['COPY package.json package-lock.json ./', 'RUN npm ci', 'RUN npm install', 'RUN npm i --omit=dev', 'RUN yarn install']) expectFail('R5', image(line), /표준 틀의 Dockerfile/);
+  expectPass(SCREEN_BASE, image('# npm ci 를 쓰지 않는다\nRUN npm install -g pnpm@12.30.1\nRUN pnpm install --frozen-lockfile'));
+});
+
 test('R5: Dockerfile 의 다단계 빌드는 허용하고 latest 는 막는다', () => {
-  expectFail('R5', { Dockerfile: 'FROM node:latest\nUSER node\n' }, /node:22/);
+  expectFail('R5', { Dockerfile: 'FROM node:latest\nUSER node\n' }, /node:26/);
 });
 
 test('R6: 계층을 거꾸로 가져오거나 DB·express·환경 변수·외부 호출을 다른 계층에서 쓰면 실패한다', () => {

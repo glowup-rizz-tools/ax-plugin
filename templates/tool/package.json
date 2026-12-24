@@ -3,8 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.30.1",
   "engines": {
-    "node": ">=22.22"
+    "node": ">=26 <27"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=26 <27",
+      "onFail": "error"
+    }
   },
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env.local scripts/dev.mjs",
@@ -23,7 +31,7 @@
     "@electric-sql/pglite": "0.6.4",
     "@tanstack/react-query": "5.108.9",
     "@types/express": "5.0.6",
-    "@types/node": "22.20.7",
+    "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
@@ -33,7 +41,7 @@
     "react-hook-form": "7.94.0",
     "react-router": "8.5.5",
     "tsx": "4.23.16",
-    "typescript": "5.9.3",
+    "typescript": "7.1.2",
     "vite": "8.4.5"
   }
 }
