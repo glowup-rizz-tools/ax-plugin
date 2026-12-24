@@ -5,7 +5,7 @@
 ## 기본 스택(승인된 템플릿 기준)
 | 영역 | 표준 | 점검 규칙 |
 |---|---|---|
-| 언어 | **TypeScript 7 이상**(strict) | R4: `typescript` 7 이상, `tsconfig.json`의 `strict: true`. 타입 오류는 `ax-deploy`가 올리기 전에 `pnpm run typecheck`로 확인 |
+| 언어 | **TypeScript 7 이상**(strict) | R4: `typescript` 7 이상, `tsconfig.json`의 `strict: true`. `server/`와 `web/`에는 `.js`, `.jsx` 파일과 `@ts-nocheck`를 두지 않는다. 타입 오류는 `ax-deploy`가 올리기 전에 `pnpm run typecheck`로 확인 |
 | 런타임 | **Node.js 26**(LTS). 다른 버전으로는 설치되지 않는다 | R4: `package.json`의 `engines.node`와 `devEngines.runtime`이 `>=26 <27` |
 | 패키지 관리 | **pnpm 12**. npm, yarn으로 설치하지 않는다 | R1: `package-lock.json`, `yarn.lock`이 있으면 실패. R4: `package.json`의 `packageManager` |
 | 서버 | **Express 5**. API는 `/api` 아래 묶음 하나(`createApiRouter`)로 만든다 | R4: 다른 서버 틀이 있으면 실패. 구조는 [표준 2](02-layer-boundaries.md)(R6) |

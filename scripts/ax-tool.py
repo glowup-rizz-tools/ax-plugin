@@ -10,10 +10,11 @@
   ax-tool.py verify <폴더> --url <https 주소>        켜져 있는지, 로그인 없이는 막히는지, 로그인 서버에 등록됐는지 확인한다
   ax-tool.py save <폴더> [--name ax-이름] [--message <설명>]  비밀값과 업무 자료 검사 뒤 회사 GitHub 비공개 저장소에 저장한다(표준과 다른 점은 알리기만 한다)
   ax-tool.py access                                  GitHub 와 Railway 에 회사 계정으로 로그인했는지 본다(아무것도 바꾸지 않는다)
+  ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
-import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, time, unicodedata
+import hashlib, http.client, io, json, os, pathlib, platform, re, shutil, stat, subprocess, sys, time, unicodedata, zipfile
 import urllib.error, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -87,12 +88,16 @@ def is_tool_dir(d):
 def find(roots, depth=4):
     found = []
     def walk(d, n):
-        if is_tool_dir(d): found.append(d); return
+        try: pages = sorted(d.glob("*.html"))
+        except OSError: pages = []
+        if d == HOME or PERSONAL.fullmatch(unicodedata.normalize("NFC", d.name)): found.extend(pages)      # 문서 폴더 자체는 도구가 아니다. 파일 하나로 둔 도구만 알린다
+        elif is_tool_dir(d): found.append(d); return
+        elif pages: found.append(d)      # HTML 만 있는 폴더는 도구일 수도, 여러 도구를 담은 폴더일 수도 있다
         if n == 0: return
         try: kids = sorted(x for x in d.iterdir() if x.is_dir() and not x.is_symlink())
         except OSError: return
         for k in kids:
-            if k.name.startswith(".") or k.name in SKIP: continue
+            if k.name.startswith(".") or k.name in SKIP or k.name.endswith("_files"): continue      # _files: 브라우저가 저장한 웹페이지
             walk(k, n - 1)
     for r in roots: walk(r, depth)
     return found
@@ -228,14 +233,14 @@ TEST_DIRS = {"test", "tests", "__tests__"}
 
 
 def scan_code(d, max_files=400):
-    """앱이 실제로 쓰는 코드만 읽는다. 테스트와 기존 데이터를 옮기는 스크립트(scripts/import-*)는 뺀다."""
+    """앱이 실제로 쓰는 코드만 읽는다. 테스트와 기존 데이터를 옮기거나 다른 컴퓨터에서 값을 보내는 스크립트(scripts/import-*, push-*)는 뺀다."""
     text, exts, n = [], {}, 0
     for base, dirs, files in os.walk(d):
         # 안쪽의 test 폴더는 "시험"을 다루는 업무 코드일 수 있다
         skip = SKIP | (TEST_DIRS if pathlib.Path(base) == d else {"__tests__"})
         dirs[:] = [x for x in dirs if not x.startswith(".") and x not in skip]
         for f in files:
-            if re.search(r"\.(test|spec)\.", f) or (f.startswith("import-") and pathlib.Path(base) == d / "scripts"): continue
+            if re.search(r"\.(test|spec)\.", f) or (f.startswith(("import-", "push-")) and pathlib.Path(base) == d / "scripts"): continue
             e = os.path.splitext(f)[1].lower()
             if e in CODE and f != "check-standards.mjs":   # 점검기 안의 금지 목록을 사용 흔적으로 보지 않는다
                 exts[e] = exts.get(e, 0) + 1; n += 1
@@ -321,6 +326,7 @@ def stack_state(d):
     screen = bool(front or web in ("Streamlit", "Gradio") or exts.get(".html") or exts.get(".jsx") or exts.get(".tsx"))
     mock = bool(re.search(MOCK_SIGN, text, re.I)); ui_only = screen and not stores
     if ui_only: convert.append("저장 기능 없음: 화면만 있는 도구로 보임%s → 화면을 분석해 표를 설계하고 실제 저장으로 연결" % ("(예시 데이터 사용)" if mock else ""))
+    elif mock and code == 0: review.append("이름이 예시 데이터(mock, sample)처럼 보이는 값이 코드에 있음 → 실제 업무 값이면 그대로 둔다")
     elif mock: adjust.append("예시 데이터(mock)가 코드에 남아 있음 → 실제 저장된 데이터로 교체")
     schema = schema_issues(d); adjust += schema
     if "LOGIN_ISSUER" not in gate: adjust.append("접속 잠금이 %s" % ("옛 방식입니다 → 회사 로그인으로 교체" if "AX_ALB_ARN" in gate or "TOOL_PASSWORD" in gate else "없습니다 → 회사 로그인 추가"))
@@ -575,7 +581,7 @@ def cmd_verify(d, url):
 # ---------- 세션 시작 알림(인터넷을 쓰지 않고, 파일도 도구 폴더에는 쓰지 않는다)
 # ---------- 저장소에 저장
 SECRET_NAME = re.compile(r"(^|/)(\.env(\..+)?|client_secret[^/]*|credentials[^/]*\.json|token\.(json|pickle)|secrets\.toml|\.clasprc\.json|\.netrc|\.aws/credentials|service[-_]?account[^/]*\.json|id_(rsa|ed25519)|[^/]+\.(pem|p12|pfx|key))$|(^|/)(secrets|\.ssh)/", re.I)
-DATA_NAME = re.compile(r"\.(xlsx?|xls[bm]|ods|csv|tsv|parquet|accdb|mdb|sqlite3?|db|dump|bak)(-(wal|shm|journal))?$", re.I)
+DATA_NAME = re.compile(r"\.(xlsx?|xls[bm]|ods|csv|tsv|parquet|accdb|mdb|sqlite3?|db|dump|bak)(-(wal|shm|journal))?$|(^|/)browser-data-[^/]*\.json$", re.I)
 SERVICE_ROLE = "c2VydmljZV9yb2xl|NlcnZpY2Vfcm9sZ|zZXJ2aWNlX3JvbG"   # base64 로 적힌 service_role(자리 맞춤 세 가지). 공개해도 되는 anon 키는 막지 않는다
 SECRET_TEXT = [
     ("DB 접속 주소", re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mssql|mongodb|rediss?)(?:\+\w+)?://[^\s:/@\"'`<>${}]*:(?!\[|\$|<|\{|%\()[^\s@\"'`<>]{6,}@(?!localhost|127\.0\.0\.1)", re.I)),
@@ -662,7 +668,7 @@ def cmd_save(d, name, message):
     if git(d, "status", "--porcelain")[1].strip():
         if git(d, "add", "-A")[0] != 0 or git(d, "commit", "-q", "-m", message or "도구 저장: " + tool)[0] != 0: die("변경 내용을 기록하지 못했습니다")
     if not exists and run(["gh", "repo", "create", repo, "--private", "--source", ".", "--remote", "origin"], cwd=d)[0] != 0:
-        die("회사 조직(%s)에 저장소를 만들지 못했습니다. 팀장에게 받은 회사 계정으로 로그인했는지 확인하세요(access 명령)" % ORG)
+        die("회사 조직(%s)에 저장소를 만들지 못했습니다. 팀장에게 받은 회사 계정으로 로그인했는지 확인하세요(access 명령). access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
     if git(d, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "-q", "-u", "origin", "HEAD", timeout=300)[0] != 0:
         die("저장소에 올리지 못했습니다. 다른 곳에서 먼저 바뀐 내용이 있거나 권한이 없을 수 있습니다. 강제로 덮어쓰지 마세요")
     print("저장했습니다(비공개): https://github.com/" + repo, flush=True)
@@ -675,7 +681,7 @@ def cmd_save(d, name, message):
 
 
 # ---------- 회사 계정 확인
-OTHER_ACCOUNT = "회사 공간이 보이지 않습니다. 개인 계정일 수 있으니 팀장에게 받은 회사 계정으로 다시 로그인하세요"
+OTHER_ACCOUNT = "회사 공간이 보이지 않습니다. 개인 계정이면 팀장에게 받은 회사 계정으로 다시 로그인하세요. 이미 회사 계정이면 다시 로그인해도 같으니 개발팀에 이 계정의 초대를 요청하세요"
 SUPABASE_ORG = "DevloperRizz"   # 화면에 나오는 철자 그대로다
 
 
@@ -685,6 +691,7 @@ def github_access():
     m = load_text(out)
     if code == 4 or str(m.get("status")) == "401": return "todo", "로그인이 필요합니다(gh auth login --web)"
     if code == 0 and m.get("state") == "active": return "ok", "회사 계정입니다"
+    if code == 0 and m.get("state") == "pending": return "todo", "초대가 와 있습니다. https://github.com/orgs/%s/invitation 에서 수락하세요" % ORG
     if code == 0 or str(m.get("status")) == "404": return "other", OTHER_ACCOUNT
     return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
 
@@ -706,6 +713,28 @@ def cmd_access():
     return 0 if all(r[1] in ("ok", "browser") for r in rows) else 1
 
 
+GH_RELEASES = os.environ.get("AX_GH_RELEASES") or "https://github.com/cli/cli/releases"
+
+
+def cmd_install_gh():
+    if sys.platform != "darwin": die("Mac 에서만 쓸 수 있습니다. Windows 는 winget install --id GitHub.cli 를 실행하세요")
+    version = http_open(GH_RELEASES + "/latest")[1].rpartition("/v")[2]
+    if not re.fullmatch(r"\d+(\.\d+)+", version): die("GitHub 명령 도구의 최신 버전을 알아내지 못했습니다. 인터넷 연결을 확인하고 다시 하세요")
+    top = "gh_%s_macOS_%s" % (version, "arm64" if platform.machine() == "arm64" else "amd64"); base = "%s/download/v%s/" % (GH_RELEASES, version)
+    try:
+        data, sums = (urllib.request.urlopen(base + f, timeout=120).read() for f in (top + ".zip", "gh_%s_checksums.txt" % version))
+    except (OSError, http.client.HTTPException) as e: die("GitHub 명령 도구를 내려받지 못했습니다. 인터넷 연결을 확인하고 다시 하세요(%s)" % type(e).__name__)
+    if "%s  %s.zip" % (hashlib.sha256(data).hexdigest(), top) not in sums.decode("utf-8", "replace").splitlines(): die("내려받은 파일이 공식 값과 다릅니다. 설치하지 않았습니다. 다시 하세요")
+    target = HOME / ".local/bin/gh"; part = target.with_name("gh.part")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(zipfile.ZipFile(io.BytesIO(data)).read(top + "/bin/gh")); part.chmod(0o755); os.replace(part, target)
+    except OSError: die("%s 에 쓸 수 없습니다. 폴더 권한을 확인하세요" % target.parent)
+    code, out = run([str(target), "--version"])
+    if code != 0: die("설치했지만 실행되지 않습니다: %s" % target)
+    print("설치했습니다: %s (%s)" % (target, out.splitlines()[0])); return 0
+
+
 # ---------- 첫 질문
 def cmd_answer(a):
     if a not in ("yes", "no"): die("yes 또는 no 로 적으세요")
@@ -715,8 +744,9 @@ def cmd_answer(a):
 
 FIRST_QUESTION = """[AX 첫 시작] AX 플러그인을 처음 쓰는 사용자입니다. 첫 답변에서 사용자의 요청에 먼저 답한 뒤 이렇게 한 번 물어보세요:
 "혹시 업무에 쓰려고 만들어 둔 도구가 있나요?"
-- 있다고 하면 ax-start 스킬로 이어서 진행하세요(폴더 위치나 Railway 에 올라가 있는지 묻기부터).
-- 없다고 하면 ax-start 스킬의 "도구가 없을 때"대로 답을 기록하고, 더 묻지 말고 응원하고 끝내세요."""
+- 있다고 하면 ax-start 스킬로 이어서 진행하세요.
+- 새 도구를 만들고 싶다고 하면(이미 그렇게 말했으면 묻지 말고) ax-design 스킬로 이어서 만드세요.
+- 없다고만 하면 ax-start 스킬의 "도구가 없을 때"대로 답을 기록하고, 더 묻지 말고 응원하고 끝내세요."""
 
 
 def cmd_hook():
@@ -772,9 +802,10 @@ def main(argv):
         for d in found: print(d)
         if not found: print("도구로 보이는 폴더를 찾지 못했습니다")
         return 0
-    if ASIDE_GUARD and c in ("access", "save", "env-push", "deploy"):
+    if ASIDE_GUARD and c in ("access", "install-gh", "save", "env-push", "deploy"):
         die("Aside 권한이 '확인받기'라 GitHub 와 Railway 를 쓸 수 없습니다. 이 작업의 권한을 '모두 허용'으로 바꾼 뒤 다시 하세요. 프로그램이 없다는 뜻이 아니니 새로 설치하지 마세요. '모두 허용'에서는 묻지 않고 모든 파일을 고칠 수 있으니 끝나면 '확인받기'로 되돌리세요")
     if c == "access" and not a: return cmd_access()
+    if c == "install-gh" and not a: return cmd_install_gh()
     if len(a) != 1: print(__doc__); return 2
     if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])

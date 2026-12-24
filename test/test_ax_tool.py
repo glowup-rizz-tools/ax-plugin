@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import base64, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse
+import base64, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -138,6 +138,7 @@ class T(unittest.TestCase):
         put("test/helpers/old.ts", "import { DatabaseSync } from 'node:sqlite';\nexport const sampleRows = [{ id: 1, db: DatabaseSync }];\n")
         put("test/order.test.ts", "const sampleOrders = [{ id: 1 }];\nexport default sampleOrders;\n")
         put("web/entities/memo/ui/MemoList.test.tsx", "const mockMemos = [{ id: 1 }];\nexport default mockMemos;\n")
+        put("scripts/push-sales.py", "import openpyxl, sqlite3\n")      # 다른 컴퓨터에서 값을 보내는 프로그램
         s = st(); self.assertEqual((s["level"], s["stores"], s["review"]), ("ok", ["PostgreSQL"], []), s)
         put("web/shared/lib/theme.ts", "export const keep = (v: string) => localStorage.setItem('theme', v);\n")
         put("server/adapters/sheet.ts", "export const url = (id: string) => `https://sheets.googleapis.com/v4/spreadsheets.values/${id}`;\n")
@@ -176,6 +177,13 @@ class T(unittest.TestCase):
     def test_find_skips_noise(self):
         self.make("w/a", {"package.json": "{}"}); self.make("w/a/sub", {"package.json": "{}"}); self.make("w/node_modules/x", {"package.json": "{}"}); self.make("w/.h/x", {"package.json": "{}"})
         self.assertEqual(self.run_tool("find", self.d / "w")[1].split(), [str(self.d / "w" / "a")])
+
+    def test_find_html_tools(self):
+        self.make("Documents", {"index.html": "x", "주문관리.html": "x", "a.txt": "x"}); self.make("Documents/정산", {"정산표.html": "x"}); self.make("Documents/저장한 글_files", {"frame.html": "x"}); self.make("Documents/사진", {"a.png": "x"})
+        got = self.run_tool("find", self.d / "Documents")[1].splitlines(); root = self.d / "Documents"
+        self.assertEqual([unicodedata.normalize("NFC", x) for x in got], [str(root / x) for x in ("index.html", "주문관리.html", "정산")])      # 문서 폴더 자체는 도구가 아니다
+        self.make("업무", {"회의록 저장.html": "x"}); self.make("업무/ax-order", {"package.json": "{}"})
+        self.assertEqual([unicodedata.normalize("NFC", x) for x in self.run_tool("find", self.d / "업무")[1].splitlines()], [str(self.d / "업무"), str(self.d / "업무/ax-order")])      # HTML 이 하나 있어도 안쪽 도구를 놓치지 않는다
 
     # ---- 배포 준비와 배포
     def test_env_flow(self):
@@ -285,7 +293,7 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         def access(**e):
             c, o = self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": active, **e}); rows = o.splitlines(); self.assertEqual(len(rows), 3, o); return c, rows[0], rows[1], rows[2]
         c, g, r, s = access(); self.assertEqual(c, 0); self.assertIn("[됨]", g); self.assertIn("[됨]", r); self.assertIn("DevloperRizz", s)
-        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"),
+        for env, i, msg in (({"FAKE_GH_OUT": "1"}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, 1, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, 1, "수락"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, 1, "초대를 요청"),
                             ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, 1, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, 1, "[확인 못 함]"),
                             ({"FAKE_LOGGED_OUT": "1"}, 2, "로그인이 필요"), ({"FAKE_WHOAMI": spaces("me")}, 2, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, 2, "[확인 못 함]")):
             got = access(**env); self.assertEqual(got[0], 1, env); self.assertIn(msg, got[i])
@@ -354,10 +362,10 @@ sys.exit(0)
 
         p = self.created(); self.assertIn("로그인", save(FAKE_GH_OUT="1")[1])
         (p / ".env.local").write_text("DB_PASSWORD=FIXTUREpw-local\n")
-        for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
+        for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("browser-data-localhost-1.json", "{}", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
         c, o = save("--name", "ax-other"); self.assertEqual(c, 1); self.assertIn("ax-tool.json", o)      # 적은 이름을 말없이 무시하지 않는다
-        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("회사 계정", o)
+        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("회사 계정", o); self.assertIn("개발팀", o)
         c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o)
         files = g(bare, "ls-tree", "-r", "--name-only", "main").split(); self.assertIn("ax-tool.json", files); self.assertNotIn(".env.local", files)
         self.assertIn("7+tester@users.noreply.github.com", g(bare, "log", "main", "--format=%ae"))
@@ -417,7 +425,7 @@ sys.exit(0)
     def test_first_question(self):
         hook = lambda d: self.run_tool("hook", inp=json.dumps({"cwd": str(d)})); f = self.d / "start.json"
         old = self.make("old", {"app.py": "import flask"})
-        c, o = hook(self.d); self.assertEqual(c, 0); self.assertIn("만들어 둔 도구가 있나요", o)
+        c, o = hook(self.d); self.assertEqual(c, 0); self.assertIn("만들어 둔 도구가 있나요", o); self.assertIn("ax-design", o)
         self.assertEqual(hook(self.d), (0, "")); f.write_text('{"asked": 1}'); self.assertIn("만들어 둔 도구", hook(self.d)[1])
         self.assertEqual(self.run_tool("answer", "maybe")[0], 1)
         self.assertEqual(self.run_tool("answer", "no")[0], 0); self.assertEqual(hook(self.d), (0, "")); self.assertEqual(hook(old), (0, ""))
@@ -439,6 +447,35 @@ sys.exit(0)
         ok = self.created(); self.link(ok); self.assertEqual(hook(ok), (0, ""))
         subprocess.run(["git", "init", "-q"], cwd=ok); subprocess.run(["git", "remote", "add", "origin", "https://github.com/test-org/ax-old-orders.git"], cwd=ok); self.assertEqual(hook(ok / "web"), (0, ""))
         self.assertEqual(self.run_tool("hook", inp="not json")[0], 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac 전용")
+    def test_install_gh(self):
+        top = "gh_9.9.9_macOS_" + ("arm64" if platform.machine() == "arm64" else "amd64"); buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr(top + "/bin/gh", "#!/bin/sh\necho 'gh version 9.9.9'\n"); z.writestr("../../evil", "x")
+        zipped = buf.getvalue(); good = "%s  %s.zip\n" % (hashlib.sha256(zipped).hexdigest(), top); files = {}; cut = [0]
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/latest": self.send_response(302); self.send_header("Location", "/tag/v9.9.9"); self.end_headers(); return
+                body = files.get(self.path); self.send_response(200 if body else 404); self.send_header("Content-Length", str(len(body or b"") + cut[0])); self.end_headers(); self.wfile.write(body or b"")
+            def log_message(self, *a): pass
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        home = self.d / "home"; home.mkdir(); gh = home / ".local/bin/gh"
+        go = lambda **e: self.run_tool("install-gh", **{"HOME": str(home), "AX_GH_RELEASES": "http://127.0.0.1:%d" % s.server_port, **e})
+        self.assertEqual(go()[0], 1); self.assertFalse(gh.exists())                                       # 내려받지 못함
+        files["/download/v9.9.9/%s.zip" % top] = zipped; files["/download/v9.9.9/gh_9.9.9_checksums.txt"] = good.replace(good[:4], "0000", 1).encode()
+        c, o = go(); self.assertEqual(c, 1); self.assertIn("다릅니다", o); self.assertFalse(gh.exists())    # 내용이 공식 값과 다름
+        files["/download/v9.9.9/gh_9.9.9_checksums.txt"] = good.encode()
+        cut[0] = 9; c, o = go(); self.assertEqual(c, 1); self.assertIn("내려받지 못했습니다", o); cut[0] = 0      # 받다가 끊김
+        gh.parent.mkdir(parents=True, exist_ok=True); gh.parent.chmod(0o500)
+        try: c, o = go()
+        finally: gh.parent.chmod(0o700)
+        if os.geteuid(): self.assertEqual(c, 1); self.assertIn("쓸 수 없습니다", o)
+        c, o = go(); self.assertEqual(c, 0, o); self.assertIn("9.9.9", o)
+        self.assertEqual(subprocess.run([str(gh), "--version"], capture_output=True, text=True).stdout, "gh version 9.9.9\n")
+        self.assertEqual([x.name for x in gh.parent.iterdir()], ["gh"])
+        aside = self.d / ".aside/runtime/home"; aside.mkdir(parents=True)
+        c, o = go(HOME=str(aside)); self.assertEqual(c, 1); self.assertIn("모두 허용", o); self.assertFalse((aside / ".local").exists())
 
 
 if __name__ == "__main__": unittest.main()

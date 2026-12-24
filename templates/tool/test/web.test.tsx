@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToString } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { routes } from '@/app/routes';
 import { HomePage } from '@/pages/home';
 import { memoListQuery } from '@/entities/memo';
 
@@ -28,5 +30,14 @@ test('서버가 실패하거나 약속과 다른 응답을 주면 빈 목록이 
     assert.match(html, /불러오지 못했습니다/);
     assert.doesNotMatch(html, /아직 메모가 없습니다/);
     fake.mock.restore();
+  }
+});
+
+test('도구를 합칠 때 routes 를 다른 주소 아래에 그대로 붙일 수 있다', () => {
+  for (const [at, text] of [['/ax-demo', /불러오는 중/], ['/ax-demo/nope', /없는 화면입니다.*href="\/ax-demo"/]] as const) {
+    const router = createMemoryRouter([{ path: '/ax-demo', children: routes }], { initialEntries: [at] });
+    const client = new QueryClient();
+    assert.match(renderToString(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>), text);
+    client.clear();
   }
 });

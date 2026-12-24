@@ -43,6 +43,7 @@ const SCREEN_BASE: Files = {
   'web/pages/home/index.ts': "export { HomePage } from './ui/HomePage.tsx';\n",
   'web/pages/home/ui/HomePage.tsx': "import { AddMemo } from '@/features/add-memo';\nimport { MemoList } from '@/entities/memo';\nexport const HomePage = () => [AddMemo, MemoList];\n",
   'web/app/App.tsx': "import { HomePage } from '@/pages/home';\nexport const App = HomePage;\n",
+  'test/a.test.ts': "import '@/pages/home';\n",
 };
 
 function run(base: Files, change: Files = {}) {
@@ -169,6 +170,57 @@ test('R9: 주석 속 언급과 테스트 파일은 무시한다', () => {
   });
 });
 
+test('R9: 옛 화면을 그대로 끼워 넣은 것은 전환으로 보지 않는다', () => {
+  const OLD = '<!doctype html><html><body><script>render()</script></body></html>\n';
+  expectPass(SCREEN_BASE, { 'web/index.html': '<div id="root"></div>\n<script type="module" src="/app/main.tsx"></script>\n', 'web/public/logo.svg': '<svg/>\n', 'docs/guide.html': OLD, 'node_modules/x/a.html': OLD });
+  for (const file of ['web/public/legacy/index.html', 'legacy/old.htm', 'server/views/main.html']) expectFail('R9', { [file]: OLD }, /옛 화면/);
+  expectFail('R9', { 'web/public/legacy/app.js': 'render();\n' }, /옛 화면/);
+  expectFail('R9', { 'web/index.html': OLD }, /web\/index\.html/);
+  expectFail('R9', { 'web/index.html': '<script src="/legacy/app.js"></script>\n' }, /web\/index\.html/);
+  for (const code of ['const p = `<!DOCTYPE html><html></html>`;', 'export const P = () => <iframe srcDoc={old} />;', 'export const P = () => <div dangerouslySetInnerHTML={{ __html: old }} />;'])
+    expectFail('R9', { 'web/pages/home/ui/HomePage.tsx': `${code}\n` }, /옛 화면/);
+  expectFail('R9', { 'server/http/page.ts': 'export const page = `<!doctype html><p>x</p>`;\n' }, /옛 화면/);
+  for (const file of ['web/public/legacy/dist/index.html', 'web/public/docs/old.html']) expectFail('R9', { [file]: OLD }, /옛 화면/);
+  for (const code of ['export const draw = (el: Element) => { el.innerHTML = `<h1>정산</h1>`; };', "export const add = (el: Element) => el.insertAdjacentHTML('beforeend', old);", 'export const p = `<html><body>x</body></html>`;'])
+    expectFail('R9', { 'web/shared/lib/index.ts': `${code}\n` }, /옛 화면/);
+  expectPass(SCREEN_BASE, { 'web/shared/lib/index.ts': "export const clear = (el: Element) => { el.innerHTML = ''; };\n" });
+  // 메일 본문, 라이브러리 작업 파일, 다른 프로그램이 만든 폴더는 옛 화면이 아니다
+  expectPass(SCREEN_BASE, { 'server/adapters/mail.ts': 'export const mail = `<!doctype html><html><p>안내</p></html>`;\n', 'server/adapters/notice.html': OLD, 'web/public/pdf.worker.min.mjs': 'x;\n', 'web/public/pdfjs/pdf.worker.min.mjs': 'x;\n', 'web/public/mockServiceWorker.js': 'x;\n', 'web/public/sw.js': 'x;\n', 'venv/lib/a.html': OLD, 'coverage/index.html': OLD, 'playwright-report/index.html': OLD });
+  expectPass(SCREEN_BASE, { 'web/index.html': "<!-- <script> 는 하나만 둔다 -->\n<script type='module' src='./app/main.tsx'></script>\n" });
+});
+
+test('R4: 서버와 화면은 TypeScript 로만 쓰고 타입 검사를 끄지 않는다', () => {
+  for (const file of ['server/services/old.js', 'web/shared/lib/old.jsx', 'server/domain/old.mjs']) expectFail('R4', { [file]: 'export {};\n' }, /TypeScript/);
+  expectFail('R4', { 'server/services/s.ts': '// @ts-nocheck\nexport const s = 1;\n' }, /ts-nocheck/);
+});
+
+test('R1: 기능 표에 남은 줄이 있으면 통과하지 못한다', () => {
+  const table = (state: string) => ({ 'docs/ARCHITECTURE.md': `| 화면 | 기능 | 상태 |\n|---|---|---|\n| 정산 | 월 합계 | ${state} |\n| 상품 | 목록 | 확인함 |\n` });
+  for (const state of ['남음', '**남음**', '`남음`', '⬜ 남음', '일부 옮김(차트 남음)', '남음(다음 차례)']) expectFail('R1', table(state), /아직 옮기지 않은 기능이 1개.*정산/);
+  for (const state of ['옮김', '보류(파일 저장소)']) expectPass(SCREEN_BASE, table(state));
+  const doc = (text: string) => ({ 'docs/ARCHITECTURE.md': text });
+  for (const text of ['| 화면 항목 | 저장 위치 | 근거 |\n|---|---|---|\n| 남음 수량 표시 | 계산 | 재고 화면 |\n', '| 화면 | 기능 | 상태 |\n|---|---|---|\n| 재고 | 남음 수량 표시 | 확인함 |\n\n| 상태 | 개수 |\n|---|---|\n| 남음 | 0 |\n', '| 기능 | 상태 |\n|---|---|\n| 재고 표시 | 재고 남음/품절 |\n', '원본 폴더: /a/b\n실제 자료: 없음\n\n| 기능 | 상태 |\n|---|---|\n| 정렬(이름\\|날짜) | 옮김 |\n'])
+    expectPass(SCREEN_BASE, doc(text));
+  for (const state of ['진행 중', '미완료', '']) expectFail('R1', doc(`원본 폴더: /a/b\n실제 자료: 없음\n\n| 화면 | 기능 | 상태 |\n|---|---|---|\n| 정산 | 월 합계 | ${state} |\n`), /아직 옮기지 않은 기능이 1개/);
+  expectFail('R1', doc('원본 폴더: /a/b\n실제 자료: 없음\n\n| 화면 | 하는 일 | 진행 |\n|---|---|---|\n| 정산 | 월 합계 | 남음 |\n'), /기능 표/);
+  expectPass(SCREEN_BASE, doc('원본 폴더: /a/b\n실제 자료: 없음\n\n| 화면 | 기능 | 상태 |\n|:--|---|---|\n| 정산 | 월 합계 | ✅ 확인함 |\n'));
+});
+
+test('R1: 전환한 도구는 실제 자료를 옮겼는지 적는다', () => {
+  const doc = (line: string) => ({ 'docs/ARCHITECTURE.md': `원본 폴더: /a/b\n${line}\n| 화면 | 기능 | 상태 |\n|---|---|---|\n| 정산 | 월 합계 | 확인함 |\n` });
+  for (const line of ['', '실제 자료:']) expectFail('R1', doc(line), /실제 자료/);
+  for (const line of ['실제 자료: 안 옮김(개발팀 답 기다림)', '**실제 자료:** 2026-12-24 옮김(12건)']) expectPass(SCREEN_BASE, doc(line));
+});
+
+test('R7: 화면마다, API 주소마다 시험이 있어야 한다', () => {
+  expectFail('R7', { 'web/pages/sales/index.ts': 'export const SalesPage = 1;\n' }, /화면 시험.*pages\/sales/);
+  expectFail('R7', { 'web/pages/sales/index.ts': 'export const SalesPage = 1;\n', 'test/standards.test.ts': "'web/pages/sales/index.ts'\n" }, /화면 시험/);
+  const app = { 'server/app.ts': "api.use('/memos', memoRouter);\napi.use(express.json());\n" };
+  expectFail('R7', app, /API 시험.*\/memos/, SERVER_BASE);
+  expectFail('R7', { 'server/app.ts': "api.use('/push/sales', createSalesPushRouter(service));\n", 'test/gate.test.ts': "'/api/push/sales'\n" }, /API 시험.*push\/sales/, SERVER_BASE);
+  expectPass(SERVER_BASE, { ...app, 'test/a.test.ts': 'await fetch(`${base}/api/memos`);\n' });
+});
+
 const ID = 'id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY';
 const sql = (...files: string[]): Files => Object.fromEntries(files.map((s, i) => [`db/migrations/00${i + 1}_step.sql`, s]));
 
@@ -181,6 +233,20 @@ test('R10: DB 구조 위반을 막고, 주석·문자열 속 단어와 올바른
   ] as [string, RegExp][]) expectFail('R10', sql(`CREATE TABLE a (${ID}, ${cols});`), pattern, SERVER_BASE);
   expectFail('R10', sql("CREATE TYPE s AS ENUM ('a');"), /ENUM/, SERVER_BASE);
   expectFail('R10', { 'db/migrations/Init.sql': 'SELECT 1;' }, /파일 이름/, SERVER_BASE);
+});
+
+test('R10: 여러 종류의 자료를 이름과 값으로만 담는 표를 막는다', () => {
+  expectFail('R10', sql(`CREATE TABLE board (${ID}, collection varchar(200), record_key varchar(300), content text NOT NULL);`), /업무 대상별 표.*board/, SERVER_BASE);
+  expectFail('R10', sql(`CREATE TABLE board (${ID}, storage_key text, value jsonb);`), /업무 대상별 표/, SERVER_BASE);
+  expectPass(SERVER_BASE, sql(`CREATE TABLE slack_send (${ID}, request_key varchar(64) UNIQUE, content text);\nCREATE TABLE art (${ID}, collection varchar(20), title text);`));
+  for (const cols of ['key text, value jsonb', 'data_type varchar(20), data jsonb', 'kind varchar(20), payload jsonb', 'doc_type text, doc_key text, content jsonb', 'store_name text, legacy_id text, data jsonb', 'storage_key text, storage_value text', "collection varchar(200), record_key varchar(300), owner_email varchar(255) DEFAULT '', content text, revision integer", 'collection text, record_key text, content varchar(5000), created_by text, CONSTRAINT uk_x UNIQUE (collection, record_key)'])
+    expectFail('R10', sql(`CREATE TABLE app_state (${ID}, ${cols});`), /업무 대상별 표/, SERVER_BASE);
+  for (const table of ['cafe24_order_raw (ID, item_key text, payload jsonb, received_at timestamptz)', 'app_setting (ID, key text, value text)', 'lookbook_copy (ID, brand text, collection text, title text, content text)', 'inspection_answer (ID, inspected_date date, item_key text, value text)', 'notice (ID, kind varchar(16), content text)', 'webhook_log (ID, event_type text, payload jsonb, received_at timestamptz)', 'webhook_event (ID, event_type varchar(50), payload jsonb, created_at timestamptz)', 'message_template (ID, key varchar(50) UNIQUE, body text)', 'inventory (ID, store_name varchar(100), item_key varchar(50), quantity bigint, price bigint, state varchar(20))', 'store_visit (ID, store_name text, item_key text, visited_date date, content text)'])
+    expectPass(SERVER_BASE, sql(`CREATE TABLE ${table.replace('ID', ID)};`));
+  expectPass(SERVER_BASE, sql(`CREATE TABLE board (${ID}, key text, value jsonb);`, 'DROP TABLE IF EXISTS board;'));
+  expectPass(SERVER_BASE, sql('CREATE TABLE board (id serial PRIMARY KEY, title text NOT NULL);', 'DROP TABLE board;'));
+  expectPass(SERVER_BASE, sql(`CREATE TABLE a (${ID}, key text, value jsonb);\nCREATE TABLE b (${ID}, key text, value jsonb);`, 'DROP TABLE IF EXISTS a, public.b CASCADE;'));
+  expectFail('R10', sql('DROP TABLE IF EXISTS board; CREATE TABLE board (id serial PRIMARY KEY, title text NOT NULL);'), /id 는/, SERVER_BASE);
 });
 
 test('R10: 모든 표의 id 는 bigint 순번이어야 한다', () => {

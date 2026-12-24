@@ -9,7 +9,7 @@ import { createDb } from './repositories/db.ts';
 import { createMemoRepository } from './repositories/memoRepository.ts';
 import { createMemoService } from './services/memoService.ts';
 
-// 이 도구의 API 묶음. 도구를 합칠 때 통합 서버가 app.use('/api/도구이름', createApiRouter(config)) 로 붙인다.
+// 이 도구의 API 묶음. 도구를 합칠 때 통합 서버가 app.use('/api/도구이름', createApiRouter(config)) 로 붙인다. 되풀이하는 작업이 있으면 startJobs 하나로 내보내 main.ts 가 부르게 한다.
 export function createApiRouter(config: Config): Router {
   const db = createDb(config);
   const userOf = createUserReader(config.production);
