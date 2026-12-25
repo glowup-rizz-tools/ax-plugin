@@ -16,7 +16,7 @@
 | DB | PostgreSQL. **Supabase**에 두고 도구마다 전용 schema를 쓴다. Session pooler(5432) 주소로 서버에서만 접속 | 구조는 [표준 5](05-database.md)(R10), 비밀값은 레포에 금지(R8) |
 | 파일 저장 | 기본 틀에 없음. 필요하면 개발팀과 상의(비공개 저장소, 서버를 거쳐 접근) | 라이브러리는 repositories/adapters에서만(R6) |
 | 컨테이너 | Docker, `node:26` 계열 기반, **비루트 USER**, 원격 `ADD` 금지 | R5 |
-| 배포 | **Railway**. 템플릿의 `Dockerfile`로 빌드하고, `ax-deploy`로 `main`에 합치면 자동으로 올린다 | 접속 잠금(`platform/gate.mjs`)이 없으면 올리지 않는다 |
+| 배포 | **Railway**. 템플릿의 `Dockerfile`로 빌드하고, `ax-deploy`가 검사하고 `main`에 합친 뒤 올린다 | 접속 잠금(`platform/gate.mjs`)이 없으면 올리지 않는다 |
 
 ## 왜 이 기술인가
 도구들은 나중에 **데스크톱 앱(Electron)의 화면과 공용 서버 하나**로 합칩니다.
