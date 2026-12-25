@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { connectDb, createDb, runMigrations, type Row } from '../server/repositories/db.ts';
@@ -33,13 +34,45 @@ test('트랜잭션은 성공하면 확정하고, 실패하면 되돌린 뒤 연�
   assert.deepEqual(log, ['BEGIN', 'A', 'COMMIT', 'release', 'BEGIN', 'B', 'ROLLBACK', 'release']);
 });
 
-test('표 만들기가 실패하면 다음 요청에서 다시 시도하고, 성공하면 다시 하지 않는다', async () => {
+test('표 만들기가 실패하면 다음 요청에서 다시 시도하고, 성공하면 다시 하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
   let tries = 0;
   const db = connectDb(fakePool().pool, async () => { tries += 1; if (tries === 1) throw new Error('DB 꺼짐'); });
   await assert.rejects(db.query('A'), /DB 꺼짐/);
+  assert.equal(db.isReady(), false);
   await db.query('A');
   await db.query('A');
   assert.equal(tries, 2);
+  assert.equal(db.isReady(), true);
+});
+
+test('요청이 없어도 30초마다 다시 시도한다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let tries = 0;
+  const db = connectDb(fakePool().pool, async () => { tries += 1; if (tries < 3) throw new Error('DB 꺼짐'); });
+  const settle = () => new Promise((r) => setImmediate(r));
+  await settle();
+  t.mock.timers.tick(29_000);
+  await settle();
+  assert.equal(tries, 1);
+  for (const n of [2, 3, 3]) { t.mock.timers.tick(30_000); await settle(); assert.equal(tries, n); }
+  assert.equal(db.isReady(), true);
+});
+
+test('쓰는 중에 DB 연결이 끊겨도 서버는 죽지 않고 그 요청만 실패한다', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const server = net.createServer((s) => {
+    s.on('error', () => {});
+    s.once('data', () => { s.write(Buffer.from('R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I', 'latin1')); s.once('data', () => s.destroy()); });
+  });
+  t.after(() => server.close());
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address() as net.AddressInfo;
+  const db = createDb({ ...loadConfig({}), databaseUrl: `postgresql://u:p@127.0.0.1:${port}/d` });
+  await assert.rejects(db.query('SELECT 1'), /terminated|ECONNRESET/);
+  assert.equal(db.isReady(), false);
+  assert.ok(log.mock.callCount() > 0);
 });
 
 test('내장 PostgreSQL 은 운영 DB 처럼 bigint 와 날짜를 문자열로 주고, 실패하면 되돌린다', async () => {

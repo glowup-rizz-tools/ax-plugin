@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import base64, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
+import base64, hashlib, http.server, io, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -18,7 +18,12 @@ if a[:1] == ["list"]:
     svc = [{"node": {"id": "s1", "name": os.environ.get("FAKE_SERVICE", "ax-demo-tool")}}] if '["add"' in made or "FAKE_PROJECTS" in os.environ else []
     ws = {"name": os.environ.get("FAKE_WORKSPACE", "developerrizz's Projects")}
     print(json.dumps([{"id": "p1", "name": "demo", "workspace": ws}] + [{"id": "q" + str(i), "name": n, "workspace": ws, "services": {"edges": svc}} for i, n in enumerate(names)])); sys.exit(0)
-if a[:1] in (["init"], ["add"], ["link"]) or a[:2] == ["environment", "edit"] or (a[:1] == ["domain"] and "--port" in a):
+if a[:2] == ["environment", "config"]: print(open(log + ".health").read() if os.path.exists(log + ".health") else '{"services": {}}'); sys.exit(0)
+if a[:2] == ["environment", "edit"]:
+    t = sys.stdin.read().strip(); ok = bool(t) and "FAKE_NO_COMMIT" not in os.environ; rec()
+    if ok: open(log + ".health", "w").write(t)
+    print(json.dumps({"staged": ok, "committed": ok})); sys.exit(0)
+if a[:1] in (["init"], ["add"], ["link"]) or (a[:1] == ["domain"] and "--port" in a):
     if a[0] == os.environ.get("FAKE_RW_FAIL"): sys.exit(1)
     rec(); print('{"domain": "https://demo.up.railway.app"}' if a[0] == "domain" else "{}"); sys.exit(0)
 if a[:2] == ["variable", "list"]: print(os.environ.get("FAKE_VARS") or ('{"TOOL_ID": "ax-demo-tool"}' if os.path.exists(log) and '"TOOL_ID"' in open(log).read() else "{}")); sys.exit(0)
@@ -28,7 +33,7 @@ if a[:2] == ["deployment", "list"]:
     sys.exit(0)
 if a[:1] == ["up"]:
     rows = json.load(open(st)); rows.insert(0, {"id": "new" + str(len(rows)), "status": "BUILDING"}); json.dump(rows, open(st, "w")); sys.exit(0)
-if a[:2] == ["domain", "list"]: print('{"d": "demo.up.railway.app"}' if '["domain"' in made else "{}"); sys.exit(0)
+if a[:2] == ["domain", "list"]: print(os.environ.get("FAKE_DOMAINS") or json.dumps({"domains": [{"domain": "demo.up.railway.app", "serviceDomainSuffix": "up.railway.app"}] if '["domain"' in made else []})); sys.exit(0)
 sys.exit(1)
 ''' % sys.executable
 FAKE_PNPM = r'''#!%s
@@ -41,6 +46,7 @@ if name in os.environ.get("FAKE_PNPM_FAIL", "").split(): print("FAKE-%%s-ERROR" 
 ''' % sys.executable
 
 
+SHEETJS = "/*! xlsx.js (C) 2013-present SheetJS -- http://sheetjs.com */\nfunction w(e,t){f.writeFileSync(e,t);return Deno.writeFileSync(e,t)}"
 RW_ME = json.dumps({"workspaces": [{"id": "1", "name": "developerrizz's Projects"}]})
 
 
@@ -83,6 +89,7 @@ class T(unittest.TestCase):
         self.assertNotIn("__TOOL_ID__", all_text); self.assertNotIn("__OWNER__", all_text)
         c, o = self.run_tool("create", "ax-demo-tool", "--owner", "a@b.co"); self.assertEqual(c, 1); self.assertIn("이미 같은 이름", o)
         s = self.check(p, "--offline")["stack"]; self.assertEqual((s["level"], s["framework"], s["stores"]), ("ok", "Vite + React + Express", ["PostgreSQL"]), s)
+        j = p / "ax-tool.json"; t = json.loads(j.read_text(encoding="utf-8")); j.write_text(json.dumps({**t, "tool_id": "ax-todo-list", "purpose": "팀 Todo 관리"}, ensure_ascii=False), encoding="utf-8"); self.assertEqual(self.check(p, "--offline")["stack"]["level"], "ok")
         self.assertEqual(self.run_tool("create", "Bad Name", "--owner", "a@b.co")[0], 1)
         self.assertEqual(self.run_tool("create", "ax-no-owner")[0], 1)
 
@@ -156,6 +163,8 @@ class T(unittest.TestCase):
         put("web/shared/lib/theme.ts", "export const keep = (v: string) => localStorage.setItem('theme', v);\n")
         put("server/adapters/sheet.ts", "export const url = (id: string) => `https://sheets.googleapis.com/v4/spreadsheets.values/${id}`;\n")
         s = st(); self.assertEqual((s["level"], s["split_data"], len(s["review"])), ("ok", False, 2), s)
+        put("server/services/export.ts", "import { writeFile } from 'node:fs/promises';\nimport ExcelJS from 'exceljs';\nexport const out = (b: string) => writeFile('/tmp/a.csv', b + ExcelJS);\n")
+        s = st(); self.assertEqual((s["level"], len(s["review"])), ("ok", 3), s); (p / "server/services/export.ts").unlink()      # 표준 도구가 파일로 내보내는 것은 전환할 일이 아니다
         c, o = self.run_tool("check", p, "--offline"); self.assertIn("맞음", o); self.assertIn("직접 확인: 브라우저 저장소", o); self.assertNotIn("이원화", o)
         self.run_tool("answer", "yes"); self.link(p); self.assertEqual(self.run_tool("hook", inp=json.dumps({"cwd": str(p)})), (0, ""))
         (p / "pnpm-lock.yaml").unlink(); put("package-lock.json", "{}")                          # 표준 틀이면 점검에 걸려도 전환이 아니라 고칠 것으로 알린다
@@ -215,10 +224,22 @@ class T(unittest.TestCase):
         self.assertFalse((self.d / "log").exists())
         self.link(p); fill(POOLER % 5432); self.assertEqual(self.run_tool("env-check", p)[0], 0)
         for v, msg in (({"TOOL_ID": "ax-other"}, "덮어쓰지"), ({"TOOL_ID": "ax-demo-tool", "DATABASE_URL": "other"}, "--replace-db")): c, o = self.run_tool("env-push", p, "--service", "s", FAKE_VARS=json.dumps(v)); self.assertEqual(c, 1, o); self.assertIn(msg, o); self.assertFalse((self.d / "log").exists())
+        same = POOLER % 5432; other = lambda url: self.run_tool("env-push", p, "--service", "s", FAKE_VARS=json.dumps({"TOOL_ID": "ax-demo-tool", "DATABASE_URL": url}))
+        for url in (same.replace("postgres.abcd", "postgres.efgh"), same.replace("ap-northeast-2", "us-east-1"), same + "2", same.replace("postgres.abcd", "postgres")): c, o = other(url); self.assertEqual(c, 1, url); self.assertIn("--replace-db", o); self.assertFalse((self.d / "log").exists())
+        for url in (same.replace("FIXTUREpw123", "FIXTUREpw-old"), same.replace("FIXTUREpw123", "FIXTUREpw@:/1")): c, o = other(url); self.assertEqual(c, 0, o); self.assertIn("DATABASE_URL", o); (self.d / "log").unlink()      # 비밀번호만 바뀌었으면 묻지 않는다
+        self.env["FAKE_PNPM_FAIL"] = "db:check"; c, o = other(same.replace("FIXTUREpw123", "FIXTUREpw-new")); self.assertEqual(c, 1, o); self.assertIn("부서 DB 에 연결하지 못해", o); self.assertFalse((self.d / "log").exists())      # 이 컴퓨터에 옛 비밀번호가 남아 있다
+        c, o = other(same); self.assertEqual(c, 0, o); (self.d / "log").unlink(); del self.env["FAKE_PNPM_FAIL"]
+        pnpm = self.d / "bin/pnpm"; keep = pnpm.read_text(); pnpm.write_text("#!/nonexistent/pnpm\n"); c, o = other(same.replace("FIXTUREpw123", "FIXTUREpw-new")); self.assertEqual(c, 1, o); self.assertIn("pnpm", o); self.assertNotIn("비밀번호를 다시", o); self.assertFalse((self.d / "log").exists()); pnpm.write_text(keep)
         c, o = self.run_tool("env-push", p, "--service", "s"); self.assertEqual(c, 0, o); self.assertNotIn("FIXTUREpw", o)
         rows = [json.loads(l) for l in (self.d / "log").read_text().splitlines()]; got = {r["args"][2]: r["stdin"] for r in rows}
         self.assertEqual(got["DATABASE_URL"], POOLER % 5432); self.assertEqual(got["LOGIN_ISSUER"], "https://sso.example/realms/x"); self.assertEqual(got["PORT"], "3000"); self.assertEqual(got["TOOL_ID"], "ax-demo-tool")
         self.assertNotIn("FIXTUREpw", json.dumps([r["args"] for r in rows]))
+
+    def test_link_is_found_in_korean_folder(self):
+        old, new = (unicodedata.normalize(x, "업무도구") for x in ("NFD", "NFC")); (self.d / old).mkdir()
+        if not (self.d / new).exists(): self.skipTest("표기가 다르면 다른 폴더인 컴퓨터")
+        shutil.move(str(self.created()), str(self.d / old)); f = self.d / old / "ax-demo-tool/.env.local"; f.write_text("DATABASE_URL=" + POOLER % 5432)
+        for a, b in ((old, new), (new, old)): self.link(self.d / a / "ax-demo-tool"); c, o = self.run_tool("env-push", self.d / b / "ax-demo-tool", "--service", "s"); self.assertEqual(c, 0, o)
 
     def test_env_encode(self):
         p = self.created(); f = p / ".env.local"; self.run_tool("env-init", p)
@@ -284,8 +305,14 @@ class T(unittest.TestCase):
     def test_ui_only_split_and_schema(self):
         st = lambda n, f: self.check(self.make(n, f), "--offline")["stack"]
         s = st("ui1", {"index.html": "<table></table><script>const mockOrders = [{id:1}]</script>"})
-        self.assertTrue(s["ui_only"]); self.assertTrue(s["mock_data"]); self.assertIn("저장 기능 없음", " ".join(s["convert"]))
+        self.assertTrue(s["ui_only"]); self.assertTrue(s["mock_data"]); self.assertIn("저장하는 코드를 찾지 못함", " ".join(s["convert"])); self.assertNotIn("엑셀", " ".join(s["convert"]))
         s = st("ui2", {"package.json": '{"dependencies":{"next":"16"},"devDependencies":{"typescript":"5"}}', "a.tsx": "export const A = 1"}); self.assertTrue(s["ui_only"]); self.assertFalse(s["mock_data"]); self.assertEqual(s["level"], "convert")
+        far = "<script>" + "x" * 300_000 + "\nlocalStorage.setItem('a', 1)</script>"      # 저장하는 코드가 큰 파일의 뒤쪽에 있다
+        for n, files, store in (("far", {"index.html": far}, "브라우저 저장소(localStorage)"), ("json1", {"package.json": '{"dependencies":{"express":"5"}}', "server.js": "import { writeFileSync } from 'fs';\nwriteFileSync('orders.json', JSON.stringify(rows))"}, "JSON 파일"),
+                                ("json2", {"app.py": "import streamlit, json\njson.dump(rows, f)"}, "JSON 파일"), ("csv", {"app.py": "import streamlit, csv\ncsv.writer(f).writerow(r)"}, "엑셀·CSV 파일")):
+            s = st(n, files); self.assertEqual((s["stores"], s["ui_only"]), ([store], False), n)
+        for n, files in (("x1", {"app.py": "import streamlit\ndf = pd.read_excel('a.xlsx')\nprint(json.dumps(df))"}), ("x2", {"index.html": "<script src='xlsx.full.min.js'></script><script>XLSX.writeFile(book, 'a.xlsx')</script>", "xlsx.full.min.js": SHEETJS}), ("x3", {"index.html": "<script>%s</script><script>XLSX.writeFile(book, 'a.xlsx')</script>" % SHEETJS})):
+            s = st(n, files); self.assertTrue(s["ui_only"], n); self.assertIn("엑셀이나 CSV 를 읽거나 내보내는 코드는 있음", " ".join(s["convert"]))      # 저장하는 것이 아닐 수 있으므로 단정하지 않는다
         s = st("two", {"requirements.txt": "streamlit\nopenpyxl\npsycopg2\n", "app.py": "import openpyxl, psycopg2"})
         self.assertTrue(s["split_data"]); self.assertFalse(s["ui_only"]); self.assertIn("데이터 이원화", " ".join(s["convert"]))
         for i, f in enumerate(({"s.sql": "CREATE TABLE a (id serial PRIMARY KEY, b_id int REFERENCES b(id));"}, {"schema.prisma": "id Int @id @default(autoincrement())\nb B @relation(fields: [bId], references: [id])"},
@@ -310,6 +337,7 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
                   ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "Join"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "개인 계정"),
                   ({"FAKE_MEMBER": '{"state":"?"}'}, "[확인 못 함]"), ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, "[확인 못 함]"))
         db = self.d / "db.env"; db.write_text("DATABASE_URL=" + POOLER % 5432)
+        c, o = run(FAKE_MEMBER='{"state":"active","user":{"login":"dept-shared"}}'); self.assertEqual(c, 0, o); self.assertIn("dept-shared", o); self.assertIn("개인 계정", o)      # 예전에 쓰던 공통 계정도 회사 조직의 멤버다
         c, o = run(); self.assertEqual(c, 0, o); self.assertEqual(o.count("[됨]"), 3, o); self.assertNotIn("FIXTURE", o); self.assertNotIn("postgres", o)
         for e, msg in github: c, o = run(**e); self.assertEqual(c, 1, e); self.assertIn(msg, o); self.assertNotIn("초대를 요청", o); self.assertNotIn("초대되지 않은", o)      # 초대는 끝난 것으로 본다
         for e, msg in (({"FAKE_LOGGED_OUT": "1"}, "Log in using email"), ({"FAKE_WHOAMI": spaces("me")}, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, "[확인 못 함]")):
@@ -390,7 +418,12 @@ if a[:2] == ["pr", "merge"]:
 if a[:2] == ["run", "list"]:
     if os.environ.get("FAKE_RUN") == "offline": sys.exit(1)
     log("run"); ends = os.environ.get("FAKE_RUN", "success"); n = len(open(st + ".run").read().splitlines())
-    print(json.dumps([] if ends == "none" else [{"databaseId": 5, "url": "https://github.com/x/actions/runs/5", "status": "in_progress" if n %% 2 else "completed", "conclusion": "" if n %% 2 else ends}])); sys.exit(0)
+    tries = 1 + (len(open(st + ".rerun").read().splitlines()) if seen("rerun") else 0)
+    if seen("lag"): os.remove(st + ".lag"); tries -= 1
+    elif tries > 1: ends = os.environ.get("FAKE_RERUN", ends)
+    going = n %% 2 and "FAKE_RUN_DONE" not in os.environ
+    print(json.dumps([] if ends == "none" else [{"databaseId": 5, "attempt": tries, "url": "https://github.com/x/actions/runs/5", "status": "in_progress" if going else "completed", "conclusion": "" if going else ends}])); sys.exit(0)
+if a[:2] == ["run", "rerun"]: log("rerun"); open(st + ".lag", "w").close(); sys.exit(0)
 if a[:2] == ["run", "view"]: print("FAKE-DEPLOY-ERROR"); sys.exit(0)
 if a[:2] == ["issue", "list"]: print(open(st + ".issues").read() if seen("issues") else "[]"); sys.exit(0)
 if a[:2] == ["issue", "create"]:
@@ -469,14 +502,56 @@ sys.exit(0)
         if os.name != "nt": self.assertEqual(shared.stat().st_mode & 0o777, 0o600)
         f.unlink(); c, o = self.direct(p, FAKE_RW_FAIL="add"); self.assertEqual(c, 1, o); self.assertIn("이어서", o); self.link_id(p, "q0")
         c, o = self.direct(p); self.assertEqual(c, 0, o); self.assertIn("배포 완료: https://demo.up.railway.app", o); self.assertIn("로그인 등록을 요청", o); self.assertNotIn("FIXTURE", o)
-        calls = rw.read_text(); self.assertEqual(calls.count('["init"'), 1); self.assertIn("db:check", pn.read_text()); self.assertIn("developerrizz's Projects", calls); self.assertIn("healthcheckPath", calls)
+        calls = rw.read_text(); self.assertEqual(calls.count('["init"'), 1); self.assertIn("db:check", pn.read_text()); self.assertIn("developerrizz's Projects", calls)
+        health = self.d / "log.health"; self.assertEqual(json.loads(health.read_text()), {"services": {"s1": {"deploy": {"healthcheckPath": "/healthz"}}}}); self.assertNotIn("주의", o)      # 새 버전이 켜지지 않으면 전 버전이 남는다
         sent = {json.loads(l)["args"][2]: json.loads(l) for l in (self.d / "log").read_text().splitlines()}; self.assertIn("5432", sent["DATABASE_URL"]["stdin"]); self.assertNotIn("FIXTURE", " ".join(sent["DATABASE_URL"]["args"])); self.assertEqual(sent["TOOL_ID"]["stdin"], "ax-demo-tool")
-        self.assertIn("https://demo.up.railway.app", g(bare, "show", "work:docs/RUNBOOK.md")); issue = log("issue").read_text(); self.assertIn("[로그인 등록 요청] ax-demo-tool", issue); self.assertIn("들어올 사람", issue); self.assertNotIn("FIXTURE", issue)
+        self.assertIn("- 주소: https://demo.up.railway.app / Railway 프로젝트·서비스: ax-demo-tool / Supabase 프로젝트: abcd\n", g(bare, "show", "work:docs/RUNBOOK.md")); issue = log("issue").read_text(); self.assertIn("[로그인 등록 요청] ax-demo-tool", issue); self.assertIn("들어올 사람", issue); self.assertNotIn("FIXTURE", issue)
         # 다시 배포: 쓰던 DB 를 바꾸지 않고, 같은 내용은 다시 검사하지 않고, 요청도 다시 보내지 않는다
         (self.d / "log").unlink(); have = {"FAKE_VARS": json.dumps({"TOOL_ID": "ax-demo-tool", "PORT": "3000", "DATABASE_URL": "other"})}
         c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertFalse(log("answer").exists()); self.assertNotIn("db:check", pn.read_text().splitlines()[-1]); pn.unlink(); c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertFalse(pn.exists()); self.assertFalse((self.d / "log").exists()); self.assertEqual(log("issue").read_text(), issue); self.assertIn("기다리는 중", o)
         c, o = self.direct(p, status=200, **have); self.assertEqual(c, 1, o); self.assertIn("누구나", o)
         c, o = self.direct(p, FAKE_END="FAILED", **have); self.assertEqual(c, 1, o); self.assertIn("배포가 실패", o)
+        new = json.loads((self.d / "state.json").read_text())[0]["id"]; self.assertIn("railway logs --deployment %s" % new, o)      # 번호가 없으면 전 버전의 기록이 나온다
+        self.assertEqual(rw.read_text().count('["environment", "edit"'), 1)      # 이미 들어 있으면 다시 넣지 않는다
+        health.unlink(); c, o = self.direct(p, FAKE_NO_COMMIT="1", **have); self.assertEqual(c, 0, o); self.assertIn("주의: 상태 확인", o)
+
+    def test_deploy_address_follows_railway(self):
+        state, bare, g = self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0)
+        book = lambda: (p / "docs/RUNBOOK.md").read_text(encoding="utf-8"); answer = pathlib.Path(str(state) + ".answer"); made = lambda: (self.d / "log.rw").read_text().count('"--port"'); now = lambda *x: json.dumps({"domains": [{"domain": d, "serviceDomainSuffix": "up.railway.app"} for d in x]})
+        have = {"TOOL_ID": "ax-demo-tool", "DATABASE_URL": "other"}; login = {**have, "LOGIN_ISSUER": "https://sso.example"}
+        c, o = self.direct(p, FAKE_VARS=json.dumps(have), FAKE_DOMAINS=now("renamed.up.railway.app")); self.assertEqual(c, 0, o); self.assertIn("배포 완료: https://renamed.up.railway.app", o)
+        self.assertIn("- 주소: https://renamed.up.railway.app / ", book()); self.assertIn("https://renamed.up.railway.app", answer.read_text()); self.assertEqual(made(), 1)      # 기다리는 요청에도 새 주소를 알린다
+        c, o = self.direct(p, FAKE_VARS=json.dumps(login), FAKE_DOMAINS=now()); self.assertEqual(c, 0, o); self.assertEqual(made(), 2); self.assertIn("- 주소: https://demo.up.railway.app / ", book()); self.assertIn("주소 변경", o)      # 내린 주소는 새로 만든다
+        (p / "docs/RUNBOOK.md").write_text(book().replace("https://demo.up.railway.app", "https://order.example.com"), encoding="utf-8")
+        c, o = self.direct(p, FAKE_VARS=json.dumps(login), FAKE_DOMAINS=now("demo.up.railway.app", "order.example.com")); self.assertEqual(c, 0, o); self.assertIn("배포 완료: https://order.example.com", o); self.assertNotIn("주소 변경", o); self.assertEqual(made(), 2)      # 회사 도메인은 그대로 쓴다
+
+    def test_runbook_follows_the_database(self):
+        self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0); book = p / "docs/RUNBOOK.md"
+        for noted, want in (("a" * 20, "b" * 20), ("yogo", "yogo")):      # 사람이 적은 이름은 지우지 않는다
+            book.write_text(re.sub(r"(/ Supabase 프로젝트: )\w+", r"\g<1>" + noted, book.read_text(encoding="utf-8")) + "- 예전 Supabase 프로젝트: %s\n" % ("c" * 20), encoding="utf-8")
+            c, o = self.direct(p, FAKE_VARS=json.dumps({"TOOL_ID": "ax-demo-tool", "DATABASE_URL": (POOLER % 5432).replace("postgres.abcd", "postgres." + "b" * 20)})); self.assertEqual(c, 0, o); self.assertIn("/ Supabase 프로젝트: %s\n" % want, book.read_text(encoding="utf-8")); self.assertNotIn("예전 Supabase 프로젝트: b", book.read_text(encoding="utf-8"))
+
+    def test_table_change_needs_the_new_health_check(self):
+        self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); app = p / "server/app.ts"; new = app.read_text(encoding="utf-8"); self.assertEqual(self.direct(p)[0], 0)
+        app.write_text("app.get('/healthz', (_req, res) => { res.json({ ok: true }); });\n", encoding="utf-8"); c, o = self.direct(p); self.assertEqual(c, 0, o)      # 표를 바꾸지 않으면 막지 않는다
+        (p / "db/migrations/002_x.sql").write_text("ALTER TABLE memo ADD COLUMN note text;\n"); c, o = self.direct(p); self.assertEqual(c, 1, o); self.assertIn("/healthz", o); self.assertNotIn("합쳤습니다", o)
+        app.write_text(new, encoding="utf-8"); c, o = self.direct(p); self.assertEqual(c, 0, o)
+
+    def test_closed_request_is_sent_again(self):
+        state, bare, g = self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0)
+        issues = pathlib.Path(str(state) + ".issues"); issues.write_text(issues.read_text().replace("OPEN", "CLOSED")); sent = pathlib.Path(str(state) + ".issue").read_text()
+        c, o = self.direct(p); self.assertEqual(c, 0, o); self.assertNotIn("기다리는 중", o); self.assertIn("다시 요청", o); answer = pathlib.Path(str(state) + ".answer").read_text()
+        self.assertIn('"reopen", "https://github.com/x/issues/1"', answer); self.assertIn("https://demo.up.railway.app", answer); self.assertEqual(pathlib.Path(str(state) + ".issue").read_text(), sent)
+
+    def test_registered_tool_is_not_asked_for_the_form(self):
+        state, bare, g = self.fake_github("ax-demo-tool"); p = self.created(); (p / "docs/DEPLOY.md").unlink(); have = {"TOOL_ID": "ax-demo-tool", "DATABASE_URL": "other"}
+        c, o = self.direct(p, FAKE_PROJECTS="ax-demo-tool", FAKE_VARS=json.dumps(have)); self.assertEqual(c, 1, o); self.assertIn("docs/DEPLOY.md", o); (p / "docs/DEPLOY.md").unlink()
+        c, o = self.direct(p, FAKE_PROJECTS="ax-demo-tool", FAKE_VARS=json.dumps({**have, "LOGIN_ISSUER": "https://sso.example"})); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o); self.assertFalse((p / "docs/DEPLOY.md").exists()); self.assertFalse(pathlib.Path(str(state) + ".issue").exists())
+
+    def test_deploy_survives_lost_link_and_short_failure(self):
+        self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.link_id(p, "gone")      # 지워진 프로젝트와 연결된 폴더
+        c, o = self.direct(p, FAKE_RW_FAIL="init"); self.assertEqual(c, 1, o); self.assertIn("다시 하면 이어서", o); self.assertNotIn("Member", o)
+        c, o = self.direct(p); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o)
 
     def test_direct_deploy_never_overwrites_another_tool(self):
         self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); (self.d / "state.json").write_text('[{"id":"old","status":"SUCCESS"}]')
@@ -510,7 +585,10 @@ sys.exit(0)
         self.assertIn("ax-deploy.yml", g(p, "ls-files"))
         before = main(); c, o = merge(); self.assertEqual(c, 0, o); self.assertEqual(main(), before); self.assertIn("바뀐 내용이 없", o); self.assertIn("배포 완료", o)
         (p / "README.md").write_text("# 또\n"); c, o = merge(FAKE_RUN="failure"); self.assertEqual(c, 1, o); self.assertIn("FAKE-DEPLOY-ERROR", o); self.assertIn("전 버전", o)
-        c, o = merge(FAKE_RUN="none"); self.assertEqual(c, 1, o); self.assertIn("시작되지 않았습니다", o)
+        rerun = log("rerun"); self.assertFalse(rerun.exists())      # 방금 합친 것이 실패하면 고칠 것이 있다
+        c, o = merge(FAKE_RUN="failure", FAKE_RUN_DONE="1", FAKE_RERUN="success"); self.assertEqual(c, 0, o); self.assertIn("배포 완료", o); self.assertEqual(json.loads(rerun.read_text())[:3], ["run", "rerun", "5"]); self.assertIn("--failed", rerun.read_text())      # 고칠 것 없이 다시 하면 전에 실패한 배포를 다시 돌린다
+        rerun.unlink(); c, o = merge(FAKE_RUN="failure", FAKE_RUN_DONE="1"); self.assertEqual(c, 1, o); self.assertIn("FAKE-DEPLOY-ERROR", o); self.assertEqual(len(rerun.read_text().splitlines()), 1)      # 한 번만 다시 돌린다
+        rerun.unlink(); c, o = merge(FAKE_RUN="none"); self.assertEqual(c, 1, o); self.assertIn("시작되지 않았습니다", o)
         c, o = merge(FAKE_RUN="offline"); self.assertEqual(c, 1, o); self.assertIn("확인하지 못했습니다", o); self.assertNotIn("시작되지", o)
         c, o = merge(FAKE_RUN="skipped"); self.assertEqual(c, 0, o); self.assertNotIn("배포 완료", o)
         log("team").unlink(); self.assertEqual(self.run_tool("save", p)[0], 0); self.assertNotIn("sales", log("team").read_text())      # 연결한 뒤에는 개발팀이 닫은 부서 팀을 다시 열지 않는다

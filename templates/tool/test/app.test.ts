@@ -21,10 +21,15 @@ async function serve(app: express.Express, fn: (base: string) => Promise<void>) 
   await new Promise((r) => server.once('listening', r));
   try { await fn(`http://127.0.0.1:${(server.address() as { port: number }).port}`); } finally { server.closeAllConnections(); server.close(); }
 }
-const app = () => createApp({ ...loadConfig({ TOOL_ID: 'demo' }), webDir });
+const app = (change = {}) => createApp({ ...loadConfig({ TOOL_ID: 'demo' }), webDir, ...change });
+async function until(done: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 200; i += 1) { if (await done()) return; await new Promise((r) => setTimeout(r, 50)); }
+  assert.fail('10초 안에 끝나지 않았습니다');
+}
 
 test('상태 확인, 없는 API, 화면 주소에 맞게 답한다', async () => {
   await serve(app(), async (base) => {
+    await until(async () => (await fetch(`${base}/healthz`)).status === 200);
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(), { ok: true, tool: 'demo', version: 'dev' });
     const none = await fetch(`${base}/api/nope`);
     assert.equal(none.status, 404);
@@ -33,6 +38,25 @@ test('상태 확인, 없는 API, 화면 주소에 맞게 답한다', async () =>
     assert.match((await fetch(`${base}/assets/a.js`)).headers.get('cache-control') ?? '', /immutable/);
     assert.equal((await fetch(`${base}/assets/old.js`)).status, 404); // 없는 파일을 첫 화면으로 대신하지 않는다
   });
+});
+
+test('표를 만들지 못하면 상태 확인이 실패하고, 이유를 기록에 남긴다', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const migrationsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mig-'));
+  fs.writeFileSync(path.join(migrationsDir, '001_a.sql'), "CREATE TABLE a (n text); INSERT INTO a VALUES ('김비밀'), ('김비밀');");
+  fs.writeFileSync(path.join(migrationsDir, '002_b.sql'), 'CREATE UNIQUE INDEX ux_a_n ON a (n);');
+  await serve(app({ migrationsDir }), async (base) => {
+    await until(() => log.mock.callCount() > 0);
+    const r = await fetch(`${base}/healthz`);
+    assert.equal(r.status, 503);
+    assert.deepEqual(await r.json(), { ok: false, tool: 'demo', version: 'dev' });
+  });
+  fs.rmSync(migrationsDir, { recursive: true });
+  const text = String(log.mock.calls[0]!.arguments[0]);
+  assert.equal(JSON.parse(text).migration, '002_b.sql');
+  assert.equal('file' in JSON.parse(text), false); // PostgreSQL 이 보내는 file 은 서버 소스 이름이다
+  for (const x of ['23505', 'ux_a_n']) assert.ok(text.includes(x), text);
+  assert.doesNotMatch(text, /김비밀/);
 });
 
 test('서버 오류는 500 이고, 오류 문구를 화면에도 기록에도 남기지 않는다', async (t) => {
