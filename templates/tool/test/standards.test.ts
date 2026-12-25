@@ -77,6 +77,15 @@ test('올바른 도구는 통과한다. 화면이 없으면 R9 를 건너뛴다'
   assert.match(expectPass(SCREEN_BASE), /R1~R8, R9, R10/);
 });
 
+test('R2, R3: 틀의 자리 표시만 막고, 이름이나 설명에 든 todo 는 통과한다', () => {
+  const meta = (change: object) => ({ 'ax-tool.json': JSON.stringify({ ...JSON.parse(String(SERVER_BASE['ax-tool.json'])), ...change }) });
+  for (const change of [{ dept: 'TODO: 부서 이름' }, { purpose: 'TODO' }, { purpose: '' }, { data_classes: ['TODO: 고객 이름'] }, { external_connections: [{ name: 'TODO: 이름' }] }]) expectFail('R2', meta(change), /채워 주세요/);
+  for (const change of [{ tool_id: 'ax-todo-list' }, { purpose: '팀 Todo 관리' }, { purpose: 'Todo 관리' }, { data_classes: ['TODO 목록'] }, { external_connections: [{ name: '카페24', note: '' }] }]) expectPass(SCREEN_BASE, meta(change));
+  expectFail('R3', { OWNERS: 'owner: TODO: 이름\n' }, /owner/);
+  expectFail('R3', { OWNERS: 'owner:\n' }, /owner/);
+  expectPass(SCREEN_BASE, { OWNERS: 'owner: todo@x.com\n' });
+});
+
 test('R4: 표준 기술이 빠지거나 다른 기술이 섞이거나 버전을 고정하지 않으면 실패한다', () => {
   const pkg = (dependencies: object) => ({ 'package.json': JSON.stringify({ ...SCREEN_PKG, dependencies }) });
   expectFail('R4', pkg({ typescript: '7.1.2' }), /빠졌습니다: express/);

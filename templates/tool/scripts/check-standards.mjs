@@ -39,9 +39,11 @@ let meta = null;
 if (exists('ax-tool.json')) {
   try { meta = JSON.parse(read('ax-tool.json')); } catch { bad('R2', 'ax-tool.json이 올바른 JSON이 아닙니다'); }
 }
+// 틀의 자리 표시("TODO: 부서 이름")만 찾는다. "Todo 관리" 같은 도구의 이름과 설명은 막지 않는다
+const isTodo = (v) => typeof v === 'string' ? /^\s*TODO\s*(:|$)/i.test(v) : v !== null && typeof v === 'object' && Object.values(v).some(isTodo);
 if (meta) {
   for (const k of ['tool_id', 'owner', 'dept', 'purpose', 'data_classes', 'external_connections', 'stack'])
-    if (meta[k] === undefined || meta[k] === '' || /TODO/i.test(JSON.stringify(meta[k]))) bad('R2', `ax-tool.json의 ${k}를 채워 주세요(TODO 금지)`);
+    if (meta[k] === undefined || meta[k] === '' || isTodo(meta[k])) bad('R2', `ax-tool.json의 ${k}를 채워 주세요(TODO 금지)`);
   if (meta.tool_id && !/^ax-[a-z0-9-]{2,40}$/.test(meta.tool_id)) bad('R2', 'tool_id 형식 오류');
   const repoName = (process.env.GITHUB_REPOSITORY ?? '').split('/')[1];
   if (repoName && meta.tool_id && meta.tool_id !== repoName) bad('R2', `tool_id(${meta.tool_id})가 레포 이름(${repoName})과 다릅니다. 템플릿을 복사한 뒤 고치지 않은 것 같습니다`);
@@ -50,7 +52,7 @@ if (meta) {
 
 // R3 담당자
 if (exists('OWNERS')) {
-  const owners = read('OWNERS').split('\n').filter((l) => /^owner\s*:/i.test(l) && !/TODO/i.test(l) && l.split(':')[1].trim());
+  const owners = read('OWNERS').split('\n').filter((l) => /^owner\s*:\s*\S/i.test(l) && !isTodo(l.replace(/^owner\s*:/i, '')));
   if (owners.length === 0) bad('R3', 'OWNERS에 "owner: <이름/이메일>" 줄이 한 개 이상 필요합니다(담당자 없는 도구는 운영할 수 없습니다)');
 }
 

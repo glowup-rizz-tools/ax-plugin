@@ -13,10 +13,10 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 1. `ax-tool.py access`. Aside 권한을 바꾸라고 나오면 프로그램을 설치하지 말고 직원에게 바꿔 달라고 한 뒤 다시 실행한다.
 2. `git --version`. 없으면 Mac은 `xcode-select --install`을 실행하고 뜨는 창에서 "설치"를 누르게 한다. Windows는 https://git-scm.com 에서 설치하게 한다.
 3. `gh --version`. 없으면 Mac은 묻지 않고 `ax-tool.py install-gh`로 설치한다. 그 뒤로는 Claude Code에서도 터미널 명령 맨 앞에 `. "${CLAUDE_PLUGIN_ROOT}/scripts/env.sh" && `를 붙인다. Windows는 `winget install --id GitHub.cli`를 실행한다.
-4. GitHub에 로그인이 필요하다고 나오면 계정이 있는지 먼저 묻는다. **회사 이메일로 가입한 개인 계정**을 쓴다. 부서 공통 계정은 쓰지 않는다. 준비되면 `gh auth login --hostname github.com --git-protocol https --web`을 백그라운드로 실행한다. 출력에 나온 일회용 코드와 https://github.com/login/device 주소를 직원에게 보여 주고, 직원이 브라우저에서 직접 로그인하게 한다.
-   - 이미 로그인돼 있으면 `gh api user --jq .login`의 아이디를 한 번 보여 주고 본인의 개인 계정인지 확인한다. 부서 공통 계정이면 `gh auth logout --hostname github.com --user <그 아이디>` 뒤 개인 계정으로 로그인하게 한다.
+4. GitHub에 로그인이 필요하다고 나오면 계정이 있는지 먼저 묻는다. **회사 이메일이 등록된 본인의 개인 계정**을 쓴다. 가입할 때 쓴 이메일은 달라도 된다. 부서 공통 계정은 쓰지 않는다. 준비되면 `gh auth login --hostname github.com --git-protocol https --web`을 백그라운드로 실행한다. 출력에 나온 일회용 코드와 https://github.com/login/device 주소를 직원에게 보여 주고, 직원이 브라우저에서 직접 로그인하게 한다. 코드를 넣기 전에 화면에 나온 GitHub 아이디가 본인의 개인 계정인지 보게 한다. 다르면 github.com에서 로그아웃하거나 시크릿 창을 열어 개인 계정으로 로그인한 뒤 코드를 넣는다.
+   - 이미 로그인돼 있으면 `gh api user --jq .login`의 아이디를 한 번 보여 주고 본인의 개인 계정인지 확인한다. 부서 공통 계정이면 `gh auth logout --hostname github.com --user <그 아이디>` 뒤 개인 계정으로 로그인하게 한다. 끝나면 아이디를 다시 확인한다.
    - 개인 계정이 없으면 https://github.com/signup 에서 회사 이메일로 직접 가입하게 한다. 쓰던 개인 계정이 있으면 GitHub 설정의 Emails에 회사 이메일을 추가하고 인증하게 한다.
-   - 전 직원은 회사 조직 `Glowup-Rizz-Official`에 이미 초대돼 있다. 초대받았는지 묻지 않는다. `ax-tool.py access`가 수락하라고 하면 나온 주소를 열어 주고 **Join**을 누르게 한 뒤 바로 이어 간다.
+   - 전 직원은 회사 조직 `Glowup-Rizz-Official`에 이미 초대돼 있다. 초대받았는지 묻지 않는다. `ax-tool.py access`가 수락하라고 하면 나온 주소를 방금 로그인한 창에서 열어 **Join**을 누르게 한 뒤 바로 이어 간다.
 5. GitHub가 "다른 계정"으로 나오면 `ax-start` 2단계대로 한다. 회사 조직 대신 개인 저장소에 올리지 않는다.
 
 ## 2. 저장
