@@ -746,7 +746,7 @@ def store(d, name, message):
     if git(d, "status", "--porcelain")[1].strip():
         if git(d, "add", "-A")[0] != 0 or git(d, "commit", "-q", "-m", message or "도구 저장: " + tool)[0] != 0: die("변경 내용을 기록하지 못했습니다")
     if not exists and run(["gh", "repo", "create", repo, "--private", "--source", ".", "--remote", "origin"], cwd=d)[0] != 0:
-        die("회사 조직(%s)에 저장소를 만들지 못했습니다. 회사 조직의 초대를 수락한 계정으로 로그인했는지 확인하세요(access 명령). access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
+        die("회사 조직(%s)에 저장소를 만들지 못했습니다. access 명령으로 로그인한 계정을 확인하세요. access 가 '됨'이면 저장소 만들기 권한이 없거나 다른 부서가 같은 이름을 쓰는 것이니 개발팀에 문의하세요" % ORG)
     if standard and not github_git(d, "ls-remote", "--heads", "origin", "main")[1].strip():
         github_git(d, "push", "-q", "origin", git(d, "rev-list", "--max-parents=0", "HEAD")[1].split()[-1] + ":refs/heads/main")
     if github_git(d, "push", "-q", "-u", "origin", "HEAD:refs/heads/" + (WORK if standard else "main"))[0] != 0:
@@ -927,8 +927,8 @@ def github_access():
     m = load_text(out)
     if code == 4 or str(m.get("status")) == "401": return "todo", "로그인이 필요합니다(gh auth login --web)"
     if code == 0 and m.get("state") == "active": return "ok", "회사 조직의 멤버입니다"
-    if code == 0 and m.get("state") == "pending": return "todo", "초대가 와 있습니다. https://github.com/orgs/%s/invitation 에서 수락하세요" % ORG
-    if str(m.get("status")) == "404": return "other", "회사 조직에 초대되지 않은 계정입니다. 회사 이메일로 가입한 개인 계정으로 로그인했는지 보고, 맞으면 그 이메일로 온 초대를 수락하세요. 초대가 없으면 개발팀에 가입한 이메일과 부서를 알려 초대를 요청하세요"
+    if code == 0 and m.get("state") == "pending": return "todo", "한 번만 수락하면 됩니다. https://github.com/orgs/%s/invitation 에서 Join 을 누르세요" % ORG
+    if str(m.get("status")) == "404": return "other", "회사 조직이 보이지 않는 계정입니다. 회사 이메일로 가입한 개인 계정이 아니면 그 계정으로 다시 로그인하세요. 맞으면 회사 메일함에서 GitHub 가 보낸 %s 메일을 열어 Join 을 누르세요" % ORG
     return "unknown", "확인하지 못했습니다. 인터넷 연결과 GitHub 로그인 권한을 확인하세요"
 
 
