@@ -307,17 +307,18 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         spaces = lambda *n: json.dumps({"workspaces": [{"id": "1", "name": x} for x in n]}); mine = spaces("me", "developerrizz's Projects")
         run = lambda **e: self.run_tool("access", **{"FAKE_WHOAMI": mine, "FAKE_MEMBER": '{"state":"active"}', **e})
         github = (({"FAKE_GH_OUT": "1"}, "로그인이 필요"), ({"FAKE_MEMBER": '{"message":"Bad credentials","status":"401"}'}, "로그인이 필요"), ({"FAKE_MEMBER": '{"state":"pending"}'}, "수락"),
-                  ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "초대를 요청"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "개인 계정"),
+                  ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "[다른 계정]"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "Join"), ({"FAKE_MEMBER": '{"message":"Not Found","status":"404"}'}, "개인 계정"),
                   ({"FAKE_MEMBER": '{"state":"?"}'}, "[확인 못 함]"), ({"FAKE_MEMBER": '{"message":"x","status":"403"}'}, "[확인 못 함]"), ({"FAKE_MEMBER": ""}, "[확인 못 함]"))
         db = self.d / "db.env"; db.write_text("DATABASE_URL=" + POOLER % 5432)
         c, o = run(); self.assertEqual(c, 0, o); self.assertEqual(o.count("[됨]"), 3, o); self.assertNotIn("FIXTURE", o); self.assertNotIn("postgres", o)
-        for e, msg in github: c, o = run(**e); self.assertEqual(c, 1, e); self.assertIn(msg, o)
+        for e, msg in github: c, o = run(**e); self.assertEqual(c, 1, e); self.assertIn(msg, o); self.assertNotIn("초대를 요청", o); self.assertNotIn("초대되지 않은", o)      # 초대는 끝난 것으로 본다
         for e, msg in (({"FAKE_LOGGED_OUT": "1"}, "Log in using email"), ({"FAKE_WHOAMI": spaces("me")}, "[다른 계정]"), ({"FAKE_WHOAMI": "?"}, "[확인 못 함]")):
             c, o = run(**e); self.assertEqual(c, 1, e); self.assertIn(msg, o.splitlines()[1])
         db.unlink(); c, o = run(); self.assertEqual(c, 1, o); self.assertIn("부서 DB", o.splitlines()[2])
         # 안내에 적힌 이름과 실제로 확인하는 이름이 같다
         text = (ROOT / "skills/ax-deploy/SKILL.md").read_text(encoding="utf-8")
         for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
+        for s in (ROOT / "skills").glob("*/SKILL.md"): self.assertNotRegex(s.read_text(encoding="utf-8"), r"초대해 주세요|초대를 요청하는 글을 만들어|초대 요청 글을 만들어|초대가 없으면", s)
 
     def test_version_is_a_date(self):
         a = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]; b = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"]
@@ -419,7 +420,7 @@ sys.exit(0)
         for name, text, msg in (("client_secret_1.json", "{}", "비밀 설정"), ("orders.xlsx", "x", "데이터 파일"), ("browser-data-localhost-1.json", "{}", "데이터 파일"), ("docs/x.md", POOLER % 5432, "DB 접속 주소"), ("docs/y.md", "AKIA" + "A" * 16, "서비스 키")):
             (p / name).write_text(text); c, o = save(); self.assertEqual(c, 1, name); self.assertIn(msg, o); self.assertNotIn("AKIA", o); (p / name).unlink()
         c, o = save("--name", "ax-other"); self.assertEqual(c, 1); self.assertIn("ax-tool.json", o)      # 적은 이름을 말없이 무시하지 않는다
-        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("초대", o); self.assertIn("개발팀", o)
+        self.assertFalse(bare.exists()); c, o = save(FAKE_NO_ORG="1"); self.assertEqual(c, 1); self.assertIn("access", o); self.assertIn("개발팀", o)
         c, o = save(); self.assertEqual(c, 0, o); self.assertIn("https://github.com/test-org/ax-demo-tool", o); self.assertNotIn("주의", o)
         team = pathlib.Path(str(state) + ".team"); self.assertIn("teams/dev/", team.read_text()); self.assertIn("orgs/test-org/teams/sales/repos/test-org/ax-demo-tool", team.read_text()); self.assertIn("permission=push", team.read_text())      # 같은 팀 동료도 연다
         c, o = save(FAKE_NO_TEAM="1"); self.assertEqual(c, 0, o); self.assertNotIn("주의", o); self.assertEqual(len(team.read_text().splitlines()), 1 + 1)      # 이미 열려 있으면 권한을 다시 쓰지 않는다

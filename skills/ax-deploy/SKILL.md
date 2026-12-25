@@ -30,12 +30,12 @@ Aside에서는 터미널 명령마다 맨 앞에 `. "<이 파일에서 두 단�
 ### Railway(부서 공통 계정)
 1. `railway --version`. 없으면 묻지 않고 `npm install -g --allow-scripts=@railway/cli @railway/cli`를 실행한다. 허용하지 않으면 껍데기만 설치되어 실행되지 않는다. 권한 오류는 pnpm과 같게 한다.
 2. `railway login --browserless`를 백그라운드로 실행하고, 나온 주소와 코드를 직원에게 보여 준다. 주소는 **시크릿 창**에서 열고 **Log in using email**을 눌러 부서 공통 계정 이메일을 넣게 한다. **Continue with GitHub는 누르지 않는다.** 브라우저에 로그인된 GitHub 개인 계정으로 넘어간다. 공통 계정 이메일을 모르면 팀장에게 묻게 한다.
-3. `ax-tool access`의 Railway 줄이 "됨"인지 본다. 작업 공간은 **`developerrizz's Projects`만 쓴다.** 보이지 않으면 `railway logout` 뒤 2번을 다시 하고, 그래도 없으면 "Railway 작업 공간에 <부서> 공통 계정을 Member로 초대해 주세요"를 개발팀에 보낼 글로 만들어 준다. 다른 곳에 만들지 않는다. GitHub 로그인(`gh`)은 개인 계정 그대로 둔다. 두 로그인은 서로 달라도 된다.
+3. `ax-tool access`의 Railway 줄이 "됨"인지 본다. 작업 공간은 **`developerrizz's Projects`만 쓴다.** 보이지 않으면 `railway logout` 뒤 2번을 다시 하고, 그래도 없으면 `ax-start` 2단계대로 한다. 부서 공통 계정은 이미 초대돼 있으므로 초대를 요청하게 하지 않는다. 다른 곳에 만들지 않는다. GitHub 로그인(`gh`)은 개인 계정 그대로 둔다. 두 로그인은 서로 달라도 된다.
 
 ### 부서 DB 주소(Supabase, 부서 공통 계정)
 한 번 넣으면 이 컴퓨터의 `~/.ax/db.env`에 남아 다음 도구부터 묻지 않는다. 도구마다 저장 구역(스키마)이 나뉘어 표가 섞이지 않는다.
 **DB 비밀번호는 Claude가 만들거나 입력하거나 읽지 않는다.** 비밀번호 생성, 보기, 복사 버튼을 누르지 않고, 비밀번호가 보이는 화면을 캡처하지 않는다. 대화로도 받지 않는다. 대화에 붙여 넣었다면 새로 바꾸게 한다.
-1. https://supabase.com/dashboard 를 열고 직원에게 부서 공통 계정으로 로그인하게 한다. 조직은 **`DevloperRizz`만 쓴다**(화면에 나오는 철자 그대로다). 목록에 없으면 다른 조직에 만들지 않고 개발팀에 보낼 초대 요청 글을 만들어 준다.
+1. https://supabase.com/dashboard 를 열고 직원에게 부서 공통 계정으로 로그인하게 한다. 조직은 **`DevloperRizz`만 쓴다**(화면에 나오는 철자 그대로다). 부서 공통 계정은 이미 초대돼 있다. 목록에 없으면 다른 계정으로 로그인한 것이니 로그아웃하고 시크릿 창에서 공통 계정으로 다시 로그인하게 한다. 다른 조직에 만들지 않는다.
 2. 부서가 쓰는 프로젝트를 연다. 어느 것인지 이름으로 알 수 없으면 묻는다. 다른 부서의 프로젝트는 쓰지 않는다. 하나도 없을 때만 아래 "부서 프로젝트가 없을 때"를 한다.
 3. `mkdir -p ~/.ax/setup` 뒤 `ax-tool env-init ~/.ax/setup`을 실행하고, 생긴 `.env.local`을 편집기로 열어 준다(Mac은 `open -e <파일>`, Windows는 `notepad <파일>`).
 4. Supabase 화면 위쪽 **Connect → Direct 탭 → Connection Method**에서 **Session pooler**를 고른다. 포트가 **5432**인지 본다. 직원에게 복사 버튼을 누르고, 파일의 `DATABASE_URL=` 뒤에 붙여 넣고, `[YOUR-DATABASE-PASSWORD]`를 **대괄호까지 지우고** DB 비밀번호로 바꿔 저장하게 한다. 가까이 있는 "Reset database password"는 누르지 않게 한다. 쓰던 다른 도구가 모두 멈춘다. 비밀번호를 모르면 부서의 비밀번호 관리 앱에서 찾거나 팀장에게 묻게 한다.

@@ -11,7 +11,7 @@
 | [pnpm](https://pnpm.io/installation) 12 | 도구를 실행하고 배포할 때(Node.js를 설치한 뒤 `npm install -g --allow-scripts=pnpm pnpm@12`) |
 | Git, [GitHub CLI](https://cli.github.com) | 소스를 회사 저장소에 저장할 때(Windows는 플러그인 실행에도 Git이 필요) |
 
-없는 것이 있으면 "AX 시작" 때 Claude가 설치하거나 설치 방법을 알려 줍니다. GitHub는 저장할 때 필요합니다. **회사 이메일로 개인 계정을 만들고**, 회사 이메일로 온 `Glowup-Rizz-Official` 초대를 수락한 뒤 로그인합니다. Railway와 Supabase는 부서 공통 계정으로 로그인합니다. 비밀번호는 Claude에게 알려 주지 말고 로그인 화면에 직접 입력하세요.
+없는 것이 있으면 "AX 시작" 때 Claude가 설치하거나 설치 방법을 알려 줍니다. GitHub는 저장할 때 필요합니다. **회사 이메일로 개인 계정을 만들고**, 회사 메일함의 `Glowup-Rizz-Official` 메일에서 **Join**을 누른 뒤 로그인합니다. Railway와 Supabase는 부서 공통 계정으로 로그인합니다. 비밀번호는 Claude에게 알려 주지 말고 로그인 화면에 직접 입력하세요.
 
 ## 처음 설치
 Claude Code에서 한 줄씩 입력하고, 끝나면 Claude Code를 다시 시작합니다.
