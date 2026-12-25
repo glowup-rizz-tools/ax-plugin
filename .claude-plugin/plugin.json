@@ -1,6 +1,6 @@
 {
   "name": "ax-agent-kit",
-  "version": "2026.1225.1",
+  "version": "26.12.1",
   "description": "실무자가 만드는 업무 도구의 기술 스택·DB 구조 표준, 기존 도구 점검과 전환, Railway·Supabase 연결을 돕는 회사 스킬 모음",
   "author": {
     "name": "GLOW UP RIZZ 개발팀"
