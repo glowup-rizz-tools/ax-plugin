@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import base64, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
+import base64, datetime, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -319,6 +319,10 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
         text = (ROOT / "skills/ax-deploy/SKILL.md").read_text(encoding="utf-8")
         for x in ("developerrizz's Projects", "DevloperRizz"): self.assertIn(x, text)
 
+    def test_version_is_a_date(self):
+        a = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]; b = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"]
+        self.assertEqual(a, b); year, day, n = map(int, a.split(".")); datetime.date(year, day // 100, day % 100); self.assertGreater(n, 0); self.assertEqual(a, "%d.%d.%d" % (year, day, n))
+
     def test_skills_tell_aside_how_to_find_programs(self):
         for f in sorted((ROOT / "skills").glob("*/SKILL.md")):
             t = f.read_text(encoding="utf-8")
@@ -469,7 +473,7 @@ sys.exit(0)
         self.assertIn("https://demo.up.railway.app", g(bare, "show", "work:docs/RUNBOOK.md")); issue = log("issue").read_text(); self.assertIn("[로그인 등록 요청] ax-demo-tool", issue); self.assertIn("들어올 사람", issue); self.assertNotIn("FIXTURE", issue)
         # 다시 배포: 쓰던 DB 를 바꾸지 않고, 같은 내용은 다시 검사하지 않고, 요청도 다시 보내지 않는다
         (self.d / "log").unlink(); have = {"FAKE_VARS": json.dumps({"TOOL_ID": "ax-demo-tool", "PORT": "3000", "DATABASE_URL": "other"})}
-        c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertIn("개발팀에 알렸습니다", o); self.assertNotIn("db:check", pn.read_text().splitlines()[-1]); pn.unlink(); c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertFalse(pn.exists()); self.assertFalse((self.d / "log").exists()); self.assertEqual(log("issue").read_text(), issue); self.assertIn("기다리는 중", o)
+        c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertFalse(log("answer").exists()); self.assertNotIn("db:check", pn.read_text().splitlines()[-1]); pn.unlink(); c, o = self.direct(p, **have); self.assertEqual(c, 0, o); self.assertFalse(pn.exists()); self.assertFalse((self.d / "log").exists()); self.assertEqual(log("issue").read_text(), issue); self.assertIn("기다리는 중", o)
         c, o = self.direct(p, status=200, **have); self.assertEqual(c, 1, o); self.assertIn("누구나", o)
         c, o = self.direct(p, FAKE_END="FAILED", **have); self.assertEqual(c, 1, o); self.assertIn("배포가 실패", o)
 

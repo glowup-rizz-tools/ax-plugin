@@ -793,10 +793,9 @@ def cmd_merge(d, message, with_others=False):
     if others and not git(d, "diff", "--name-only", main, "HEAD", "--", ".", ":!docs/RUNBOOK.md")[1].strip(): others = []      # 첫 배포 뒤 자동으로 적은 주소뿐이다
     if others and not with_others: die("다른 사람이 저장만 하고 배포하지 않은 내용이 들어 있어 멈췄습니다. 함께 배포해도 되는지 확인한 뒤 --with-others 를 붙여 다시 하세요:\n - " + "\n - ".join(others))
     if target and target["env"].get("DATABASE_URL"): check_db(d, target["env"]["DATABASE_URL"])
-    changed = git(d, "rev-list", "--count", main + "..HEAD")[1].strip() != "0"
-    if not changed: print("이미 합친 뒤로 바뀐 내용이 없습니다")
+    if git(d, "rev-list", "--count", main + "..HEAD")[1].strip() == "0": print("이미 합친 뒤로 바뀐 내용이 없습니다")
     else: main = merge_work(d, repo, message or "도구 고침: " + tool_name(d))
-    return watch_deploy(repo, main) if connected else first_deploy(d, repo, target, main, changed)
+    return watch_deploy(repo, main) if connected else first_deploy(d, repo, target, main)
 
 
 def check_db(d, url):
@@ -880,7 +879,7 @@ def deploy_target(d):
     return {"project": bool(found), "service": service, "exists": exists, "have": have, "env": e}
 
 
-def first_deploy(d, repo, t, main, changed):
+def first_deploy(d, repo, t, main):
     tool, service = tool_name(d), t["service"]
     if not t["project"]: must(["railway", "init", "--name", tool, "--workspace", WORKSPACE, "--json"], d, "합쳤지만 Railway 프로젝트를 만들지 못했습니다. 이 계정이 작업 공간의 Member 이상인지 개발팀에 확인하세요")
     if not t["exists"]: must(["railway", "add", "--service", service, "--json"], d, "합쳤지만 Railway 서비스를 만들지 못했습니다. 다시 하면 이어서 합니다")
@@ -904,18 +903,14 @@ def first_deploy(d, repo, t, main, changed):
         book.write_text(text.replace("- 주소: (채우기)", "- 주소: " + url, 1).replace("Railway 프로젝트·서비스: (채우기)", "Railway 프로젝트·서비스: %s" % service, 1), encoding="utf-8")
         store(d, None, "배포 주소 기록")
     if t["have"].get("LOGIN_ISSUER") or t["env"].get("LOGIN_ISSUER"): return 0
-    return request_login(d, repo, url, changed)
+    return request_login(d, repo, url)
 
 
-def request_login(d, repo, url, changed):
+def request_login(d, repo, url):
     title = "[로그인 등록 요청] " + tool_name(d)
     code, out = run(["gh", "issue", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", "title,url,state"])
     try: old = next((x for x in json.loads(out) if x.get("title") == title), None) if code == 0 else None
     except ValueError: old = None
-    if old and changed:
-        if old.get("state") == "CLOSED": run(["gh", "issue", "reopen", old["url"]])
-        if run(["gh", "issue", "comment", old["url"], "--body", "고쳐서 다시 배포했습니다. @%s/%s 확인해 주세요: %s" % (ORG, DEV_TEAM, url)])[0] != 0: die("배포는 끝났습니다. 다만 개발팀에 알리지 못했습니다. 이 주소에 '고쳐서 다시 배포했습니다'라고 적어 주세요: " + old["url"])
-        print("고친 내용을 개발팀에 알렸습니다: " + old["url"]); return 0
     if old: print("개발팀의 로그인 등록을 기다리는 중입니다: " + old["url"]); return 0
     body = "주소: %s\nRailway: %s\n\n%s\n@%s/%s 회사 로그인에 등록해 주세요. ax-agent-kit 의 docs/10-login.md 순서를 따르고, Railway 에 LOGIN_ISSUER 를 넣으면 바로 열립니다.\n" % (url, tool_name(d), read(d / "docs/DEPLOY.md"), ORG, DEV_TEAM)
     code, out = run(["gh", "issue", "create", "--repo", repo, "--title", title, "--body", body])

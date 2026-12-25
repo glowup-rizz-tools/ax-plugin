@@ -8,7 +8,6 @@
 - 실행 방식: 게이트가 3000번에서 요청을 받아 앱(`server/main.ts`, 3001번)에 넘긴다. 화면은 빌드한 `dist/`를 앱이 내보낸다.
 - 배포: "배포해 줘"(`ax-deploy`)라고 하면 검사하고 `main`에 합친 뒤 Railway에 올린다. `.github/workflows/ax-deploy.yml`이 있으면 GitHub Actions가 올린다. 되돌리기: Railway 대시보드의 Deployments에서 이전 배포를 Rollback. DB 변경은 되돌아가지 않는다.
 - 주소: (채우기) / Railway 프로젝트·서비스: (채우기) / Supabase 프로젝트: (채우기)
-- 개발팀 확인(다뤄도 되는 데이터, 실제 자료를 넣어도 되는지, 날짜): (로그인 등록 답을 받으면 적는다)
 - 백업: (채우기. Supabase 무료 요금제는 자동 백업이 없다)
 - 장애 시 확인: `/healthz`, `railway logs`, `pnpm run db:check`, Supabase 프로젝트가 멈췄는지
 - 담당자 연락: `OWNERS`
