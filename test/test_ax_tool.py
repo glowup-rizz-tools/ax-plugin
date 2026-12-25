@@ -1,6 +1,6 @@
 """ax-tool.py 시험. 가짜 railway 명령과 임시 폴더만 쓴다(실제 계정·설정은 건드리지 않는다).
 실행: python3 test/test_ax_tool.py"""
-import base64, datetime, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
+import base64, hashlib, http.server, io, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, unicodedata, unittest, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "ax-tool.py"
@@ -321,7 +321,7 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
 
     def test_version_is_a_date(self):
         a = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]; b = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"]
-        self.assertEqual(a, b); year, day, n = map(int, a.split(".")); datetime.date(year, day // 100, day % 100); self.assertGreater(n, 0); self.assertEqual(a, "%d.%d.%d" % (year, day, n))
+        self.assertEqual(a, b); self.assertRegex(a, r"^[2-9]\d\.([1-9]|1[0-2])\.[1-9]\d*$")      # 연도.월.그달 순번
 
     def test_skills_tell_aside_how_to_find_programs(self):
         for f in sorted((ROOT / "skills").glob("*/SKILL.md")):
