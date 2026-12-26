@@ -12,6 +12,7 @@
   ax-tool.py merge <폴더> [--message <설명>] [--with-others]  저장, 검사, main 에 합치기, 배포를 한 번에 한다. 처음이면 Railway 프로젝트와 주소를 만들고 개발팀에 로그인 등록을 요청한다
   ax-tool.py access                                  GitHub, Railway 에 맞는 계정으로 로그인했는지, DB 주소가 이 컴퓨터에 있는지 본다(아무것도 바꾸지 않는다)
   ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
+  ax-tool.py original <도구폴더> [--save]              전환한 뒤 옛 도구의 소스가 바뀌었는지 본다. --save 는 지금 모습을 기준으로 남긴다
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
@@ -26,6 +27,9 @@ NOTICE = pathlib.Path(os.environ.get("AX_NOTICE_FILE", str(HOME / ".ax" / "notic
 NOTICE_DAYS = 7
 START = pathlib.Path(os.environ.get("AX_START_FILE", str(HOME / ".ax" / "start.json")))
 SHARED_DB = pathlib.Path(os.environ.get("AX_DB_FILE", str(HOME / ".ax" / "db.env")))   # 부서 DB 주소. 도구마다 스키마가 나뉘므로 처음 한 번만 받는다
+ASIDE_HOME = HOME / ".aside" / "runtime" / "home"
+# Aside 는 권한에 따라 홈 폴더가 바뀌므로, 어느 권한에서나 같은 곳을 본다
+ORIGINALS = pathlib.Path(os.environ.get("AX_ORIGINAL_DIR", str((ASIDE_HOME if ASIDE_HOME.is_dir() else HOME) / ".ax" / "original")))
 WORKSPACE = os.environ.get("AX_RAILWAY_WORKSPACE", "developerrizz's Projects")   # 도구를 올리는 Railway 작업 공간. 다른 곳에는 올리지 않는다
 ORG = os.environ.get("AX_GITHUB_ORG", "Glowup-Rizz-Official")   # 도구 소스를 저장하는 조직(플러그인 저장소의 조직과 다르다)
 DEV_TEAM = "dev"        # 로그인 등록 요청을 받는 팀
@@ -803,9 +807,54 @@ def changes_tables_unchecked(d, main):
     return "/healthz" in app and "isReady" not in app and (d / "server/repositories/db.ts").exists() and git(d, "diff", "--name-only", main, "HEAD", "--", "db/migrations")[1].strip()
 
 
+def original_folder(d):
+    """전환하기 전 도구의 폴더. 이 컴퓨터에 없거나 읽을 수 없으면 None."""
+    m = re.search(r"(?m)^\W*원본 폴더[*\s]*:[*`\s]*(.+?)[*`\s]*$", read(d / "docs/ARCHITECTURE.md"))
+    try: o = pathlib.Path(m.group(1)).expanduser().resolve() if m else None; return o if o and o != d and os.listdir(o) else None
+    except OSError: return None
+
+
+def original_files(o):
+    """옛 도구의 소스만 고른다. 매일 바뀌는 자료 파일과 비밀 설정 파일은 뺀다."""
+    out = {}
+    for base, dirs, files in os.walk(o):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP and not (pathlib.Path(base) / x / "ax-tool.json").exists()]
+        for f in files:
+            p = pathlib.Path(base) / f
+            if p.suffix.lower() in CODE | {".css", ".sql"} and not is_secret_file(f): out[p.relative_to(o).as_posix()] = p
+    return out
+
+
+def original_changes(d, o):
+    """기준으로 남긴 뒤 바뀐 파일. 기준이 없으면 None."""
+    old = ORIGINALS / tool_name(d)
+    if not old.is_dir(): return None
+    a, b = original_files(old), original_files(o)
+    return ["%s: %s" % ("추가" if x not in a else "삭제" if x not in b else "수정", x) for x in sorted(a.keys() | b.keys())
+            if x not in a or x not in b or a[x].read_bytes() != b[x].read_bytes()]
+
+
+def cmd_original(d, save):
+    if not tool_name(d): die("회사 표준으로 전환한 폴더에서 하세요")
+    o, old = original_folder(d), ORIGINALS / tool_name(d)
+    if not o: print("비교할 옛 도구가 이 컴퓨터에 없습니다(docs/ARCHITECTURE.md 의 '원본 폴더:')"); return 1 if save else 0
+    if save:
+        new = old.with_name(old.name + ".new"); shutil.rmtree(new, ignore_errors=True); new.mkdir(parents=True)
+        for name, p in original_files(o).items(): (new / name).parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(p, new / name)
+        shutil.rmtree(old, ignore_errors=True); new.rename(old)
+        print("옛 도구의 지금 소스를 기준으로 남겼습니다: %s" % old); return 0
+    changes = original_changes(d, o)
+    if changes is None: print("기준이 없어 무엇이 바뀌었는지 알 수 없습니다. ax-convert 7단계대로 기능 표와 대조한 뒤 --save 로 기준을 남기세요"); return 1
+    if not changes: print("옛 도구의 소스는 바뀌지 않았습니다"); return 0
+    print("옛 도구의 소스가 바뀌었습니다:\n - %s\n기준: %s\n지금: %s" % ("\n - ".join(changes), old, o)); return 1
+
+
 def cmd_merge(d, message, with_others=False):
     if not tool_name(d): die("회사 표준 도구가 아니어서 배포할 수 없습니다. 먼저 ax-convert 로 전환하세요")
     repo, _ = store(d, None, message)
+    o = original_folder(d); changes = original_changes(d, o) if o else []
+    if changes is None: print("주의: 옛 도구를 그 뒤에 고쳤는지 확인할 기준이 없습니다. 배포한 뒤 ax-convert 7단계로 한 번 대조하세요")
+    if changes: die("저장은 됐고 배포는 하지 않았습니다. 전환한 뒤 옛 도구의 소스가 바뀌었습니다. ax-convert 7단계대로 바뀐 내용을 새 도구로 옮긴 뒤 다시 하세요:\n - " + "\n - ".join(changes))
     if github_git(d, "fetch", "-q", "origin", "main")[0] != 0: die("저장소에서 배포된 내용을 받지 못했습니다. 인터넷 연결을 확인하고 다시 하세요")
     main = git(d, "rev-parse", "FETCH_HEAD")[1].strip()
     if git(d, "merge", "-q", "--no-edit", main)[0] != 0:
@@ -1093,7 +1142,7 @@ def main(argv):
         try: return cmd_hook()
         except Exception: return 0            # 알림 때문에 세션 시작을 방해하지 않는다
     owner, service, url = opt(a, "--owner"), opt(a, "--service"), opt(a, "--url"); name, message = opt(a, "--name"), opt(a, "--message")
-    as_json, offline, keep, others = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets"), flag(a, "--with-others"); replace_db = flag(a, "--replace-db")
+    as_json, offline, keep, others = flag(a, "--json"), flag(a, "--offline"), flag(a, "--keep-brackets"), flag(a, "--with-others"); replace_db, keep_original = flag(a, "--replace-db"), flag(a, "--save")
     if c == "find":
         found = find([d for d in (folder(x, skip=True) for x in a) if d] if a else [pathlib.Path.cwd()])
         for d in found: print(d)
@@ -1111,6 +1160,7 @@ def main(argv):
     if c == "create": return cmd_create(a[0], owner)
     if c == "answer": return cmd_answer(a[0])
     d = folder(a[0])
+    if c == "original": return cmd_original(d, keep_original)
     if c == "save": return cmd_save(d, name, message)
     if c == "merge": return cmd_merge(d, message, others)
     if c == "check": return cmd_check(d, as_json, offline)
