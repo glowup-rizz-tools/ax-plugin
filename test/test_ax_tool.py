@@ -515,6 +515,21 @@ sys.exit(0)
         self.assertEqual(rw.read_text().count('["environment", "edit"'), 1)      # 이미 들어 있으면 다시 넣지 않는다
         health.unlink(); c, o = self.direct(p, FAKE_NO_COMMIT="1", **have); self.assertEqual(c, 0, o); self.assertIn("주의: 상태 확인", o)
 
+    def test_old_tool_changes_are_carried_over(self):
+        self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.env["AX_ORIGINAL_DIR"] = str(self.d / "original")
+        o = self.d / "옛 도구"; (o / "js").mkdir(parents=True); page = o / "index.html"; page.write_text("<h1>1</h1>"); (o / "js/a.js").write_text("1"); (o / ".env").write_text("K=1"); (o / "orders.json").write_text("[]")
+        c, out = self.run_tool("original", p); self.assertEqual(c, 0, out); self.assertIn("이 컴퓨터에 없습니다", out)
+        f = p / "docs/ARCHITECTURE.md"; f.write_text(f.read_text(encoding="utf-8") + "\n**원본 폴더:** `%s`\n실제 자료: 없음\n\n| 기능 | 상태 |\n|---|---|\n| 목록 | 확인함 |\n" % o, encoding="utf-8")
+        c, out = self.run_tool("original", p); self.assertEqual(c, 1, out); self.assertIn("기준이 없어", out)
+        c, out = self.direct(p); self.assertEqual(c, 0, out); self.assertIn("확인할 기준이 없습니다", out)
+        self.assertEqual(self.run_tool("original", p, "--save")[0], 0); self.assertEqual(sorted(x.name for x in (self.d / "original").rglob("*") if x.is_file()), ["a.js", "index.html"])
+        (o / "orders.json").write_text("[1]"); c, out = self.run_tool("original", p); self.assertEqual(c, 0, out)      # 매일 쌓이는 자료는 소스가 바뀐 것이 아니다
+        page.write_text("<h1>2</h1>"); (o / "js/a.js").unlink(); (o / "b.css").write_text("b")
+        c, out = self.direct(p); self.assertEqual(c, 1, out); self.assertNotIn("배포 완료", out)
+        for x in ("수정: index.html", "삭제: js/a.js", "추가: b.css"): self.assertIn(x, out)
+        self.assertEqual(self.run_tool("original", p, "--save")[0], 0); self.assertEqual(self.run_tool("original", p)[0], 0); c, out = self.direct(p); self.assertEqual(c, 0, out)
+        shutil.rmtree(o); c, out = self.direct(p); self.assertEqual(c, 0, out); self.assertNotIn("옛 도구", out)      # 동료 컴퓨터에는 옛 폴더가 없다
+
     def test_deploy_address_follows_railway(self):
         state, bare, g = self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0)
         book = lambda: (p / "docs/RUNBOOK.md").read_text(encoding="utf-8"); answer = pathlib.Path(str(state) + ".answer"); made = lambda: (self.d / "log.rw").read_text().count('"--port"'); now = lambda *x: json.dumps({"domains": [{"domain": d, "serviceDomainSuffix": "up.railway.app"} for d in x]})
