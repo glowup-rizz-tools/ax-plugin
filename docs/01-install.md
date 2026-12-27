@@ -1,6 +1,6 @@
 # 설치와 업데이트
 
-이 문서는 **Claude Code** 기준입니다. Aside에서 쓴다면 [README](../README.md#시작하기)를 따릅니다.
+이 문서는 **Claude Code** 기준입니다. Aside에서 쓴다면 [README](../README.md#quick-start)를 따릅니다.
 
 ## 준비물
 | 프로그램 | 언제 필요한가 |
