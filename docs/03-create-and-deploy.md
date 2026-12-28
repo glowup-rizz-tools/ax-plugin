@@ -38,9 +38,9 @@
 부서마다 한 번 합니다. 직원이 배포할 때 이 계정으로 Railway와 Supabase에 로그인합니다.
 
 1. **Railway**: 회사 작업 공간(`developerrizz's Projects`)의 People 탭에서 공통 계정 이메일을 **Member** 역할로 초대합니다. Deployer로는 프로젝트를 만들 수 없습니다. 시크릿 창에서 초대 메일의 주소를 열고 **Log in using email**로 로그인해 수락합니다. **Continue with GitHub**를 누르면 브라우저에 로그인된 개인 계정으로 넘어갑니다.
-2. **Supabase**: `DevloperRizz` 조직에 공통 계정 이메일을 **Developer** 역할로 초대합니다. Developer는 프로젝트를 만들거나, 멈추거나, 다시 켜거나, DB 비밀번호를 재설정할 수 없습니다([Supabase 문서](https://supabase.com/docs/guides/platform/access-control)). 그래서 **개발팀이 부서 프로젝트를 미리 만들어야** 직원이 배포할 수 있습니다. 이름은 부서 이름, 지역은 Seoul(ap-northeast-2)로 하고 **Enable Data API**를 끕니다. DB 비밀번호는 부서의 비밀번호 관리 앱에 넣습니다.
+2. **Supabase**: `DevloperRizz` 조직에 공통 계정 이메일을 **Administrator** 역할로 초대합니다. 초대는 24시간 뒤에 만료됩니다. Developer로는 프로젝트를 만들거나 다시 켤 수 없습니다([Supabase 문서](https://supabase.com/docs/guides/platform/access-control)). 부서 프로젝트는 직원이 처음 배포할 때 Claude의 안내로 하나 만듭니다. DB 비밀번호 재설정, 프로젝트 멈추기와 삭제는 다른 도구까지 멈출 수 있어 개발팀이 합니다.
 
-**알아 둘 위험**: Railway의 Member는 작업 공간에 있는 다른 부서의 프로젝트와 설정값도 볼 수 있습니다. Supabase의 Developer는 조직에 있는 다른 부서 프로젝트의 자료도 읽고 고칠 수 있습니다. 민감한 자료를 다루는 도구는 회사 로그인에 등록하기 전에 DB와 Railway 프로젝트를 따로 둘지 정하세요.
+**알아 둘 위험**: Railway의 Member는 작업 공간에 있는 다른 부서의 프로젝트와 설정값도 볼 수 있습니다. Supabase의 Administrator는 조직에 있는 다른 부서 프로젝트의 자료를 읽고 고칠 수 있을 뿐 아니라 프로젝트를 지우고 멤버를 내보낼 수도 있습니다. 민감한 자료를 다루는 도구는 회사 로그인에 등록하기 전에 DB와 Railway 프로젝트를 따로 둘지 정하세요.
 
 ### 비용
 도구마다 Railway 사용량이 늘어납니다. Supabase 무료 요금제는 활성 프로젝트 2개까지이고, 1주일 쓰지 않으면 멈추며, 자동 백업이 없습니다. 업무에 계속 쓰는 부서는 유료 요금제가 필요합니다. 최신 요금은 [Supabase](https://supabase.com/pricing)와 [Railway](https://railway.com/pricing)에서 확인하세요.
