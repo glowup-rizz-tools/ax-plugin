@@ -92,6 +92,7 @@ class T(unittest.TestCase):
         j = p / "ax-tool.json"; t = json.loads(j.read_text(encoding="utf-8")); j.write_text(json.dumps({**t, "tool_id": "ax-todo-list", "purpose": "팀 Todo 관리"}, ensure_ascii=False), encoding="utf-8"); self.assertEqual(self.check(p, "--offline")["stack"]["level"], "ok")
         self.assertEqual(self.run_tool("create", "Bad Name", "--owner", "a@b.co")[0], 1)
         self.assertEqual(self.run_tool("create", "ax-no-owner")[0], 1)
+        c, o = self.run_tool("create", "ax-later", "--owner", "TODO"); self.assertEqual(c, 0, o); c, o = self.run_tool("check", self.d / "ax-later"); self.assertIn("[R3]", o)      # 로그인을 기다리며 먼저 만들되 배포는 막는다
 
     # ---- 점검
     @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "권한으로 막을 수 없는 환경")
@@ -357,6 +358,21 @@ o = os.environ.get("FAKE_MEMBER", ""); print(o); sys.exit(0 if "state" in o else
             t = f.read_text(encoding="utf-8")
             if f.parent.name != "ax-aside" and any(x in t for x in ("CLAUDE_PLUGIN_ROOT", "`pnpm ", "`railway ", "`gh ")): self.assertIn("/scripts/env.sh", t, f)
 
+    def test_words_for_employees_stay_plain(self):
+        skills = sorted((ROOT / "skills").glob("*/SKILL.md")); readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for f in skills:
+            if f.parent.name != "ax-aside": self.assertIn("`COMMON.md`", f.read_text(encoding="utf-8"), f)
+        self.assertIn("스킬 개수(%d개)" % len(skills), readme)
+        for text in (readme, (ROOT / "docs/05-troubleshooting.md").read_text(encoding="utf-8")):
+            top = text.split("\n---\n")[0]; self.assertNotEqual(top, text)
+            for word in ("repo", "저장소", "브랜치", "커밋", "빌드", "스키마", "마이그레이션", "환경 변수", "표준 점검", "타입 검사", "토큰", "DB"): self.assertNotIn(word, re.sub(r"https?://\S+", "", top), word)
+
+    def test_first_run_waits_only_for_login(self):
+        read = lambda n: (ROOT / "skills" / n / "SKILL.md").read_text(encoding="utf-8")
+        for f in (ROOT / "skills").glob("*/SKILL.md"): self.assertNotIn("처음에 한꺼번에 묻기", f.read_text(encoding="utf-8"), f)
+        self.assertIn("직원이 하는 일은 로그인뿐", read("ax-start")); self.assertIn("**본인만.**", read("ax-convert"))
+        self.assertIn("쓰는 분들에게 바로 반영할까요?", read("ax-create"))      # 이미 쓰는 도구는 동료 화면이 바뀌므로 묻는다
+
     @unittest.skipIf(os.name == "nt", "Windows 의 경로는 다르다")
     def test_programs_are_found_with_aside_path(self):
         b = self.d / ".local" / "bin"; b.mkdir(parents=True)
@@ -614,6 +630,24 @@ sys.exit(0)
         (p / "README.md").write_text("# 동료\n"); g(p, "-c", "user.name=동료", "-c", "user.email=co@x.y", "commit", "-qam", "고치는 중")
         c, o = self.direct(p); self.assertEqual(c, 1, o); self.assertIn("동료: 고치는 중", o); self.assertEqual(g(bare, "rev-parse", "main"), before)
         c, o = self.direct(p, "--with-others"); self.assertEqual(c, 0, o); self.assertNotEqual(g(bare, "rev-parse", "main"), before)
+
+    def test_first_question_is_not_asked_inside_a_tool(self):
+        p = self.created(); c, o = self.run_tool("hook", inp=json.dumps({"cwd": str(p)})); self.assertEqual(c, 0); self.assertNotIn("[AX 첫 시작]", o)
+        c, o = self.run_tool("hook", inp=json.dumps({"cwd": str(self.d)})); self.assertIn("[AX 첫 시작]", o)
+
+    def test_undo_returns_to_the_version_before(self):
+        state, bare, g = self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0)
+        undo = lambda *a: self.run_tool("undo", p, *a); page = lambda: g(bare, "show", "main:README.md"); first = page()
+        c, o = undo("--save"); self.assertEqual(c, 1, o); self.assertIn("처음 배포한 버전", o)
+        sql = p / "db/migrations/002_add_note.sql"; (p / "README.md").write_text("# 잘못 고침\n"); (p / "docs/새 문서.md").write_text("x"); sql.write_text("ALTER TABLE memo ADD COLUMN note text;\n")
+        c, o = undo(); self.assertEqual(c, 1, o); self.assertIn("저장하지 않은", o); self.assertEqual((p / "README.md").read_text(), "# 잘못 고침\n")
+        c, o = self.direct(p, "--message", "검색칸 추가"); self.assertEqual(c, 0, o); self.assertEqual(page(), "# 잘못 고침\n"); before = g(bare, "rev-parse", "main")
+        c, o = undo(); self.assertEqual(c, 0, o); self.assertIn("검색칸 추가", o); self.assertIn("표", o); self.assertEqual((p / "README.md").read_text(), "# 잘못 고침\n")      # 보기만 한다
+        c, o = undo("--save"); self.assertEqual(c, 0, o); self.assertEqual(g(bare, "rev-parse", "main"), before)      # 배포는 따로 한다
+        self.assertEqual((p / "README.md").read_text(encoding="utf-8"), first); self.assertFalse((p / "docs/새 문서.md").exists()); self.assertTrue(sql.exists()); self.assertIn("demo.up.railway.app", (p / "docs/RUNBOOK.md").read_text(encoding="utf-8"))
+        c, o = undo("--save"); self.assertEqual(c, 1, o); self.assertIn("배포하지 않은 수정", o)      # 두 번 해도 다시 뒤집지 않는다
+        c, o = self.direct(p); self.assertEqual(c, 0, o); self.assertEqual(page(), first); self.assertIn("002_add_note.sql", g(bare, "ls-tree", "-r", "--name-only", "main"))
+        c, o = undo("--save"); self.assertEqual(c, 0, o); self.assertEqual((p / "README.md").read_text(), "# 잘못 고침\n"); self.assertEqual(g(p, "status", "--porcelain"), "")      # 되돌린 것을 다시 되돌린다
 
     def test_merge_stops_on_conflict_and_other_tools(self):
         state, bare, g = self.fake_github("ax-demo-tool"); p = self.filled(self.created()); (self.d / "db.env").write_text("DATABASE_URL=" + POOLER % 5432); self.assertEqual(self.direct(p)[0], 0)

@@ -13,6 +13,7 @@
   ax-tool.py access                                  GitHub, Railway 에 맞는 계정으로 로그인했는지, DB 주소가 이 컴퓨터에 있는지 본다(아무것도 바꾸지 않는다)
   ax-tool.py install-gh                              GitHub 명령 도구(gh)를 공식 배포처에서 받아 ~/.local/bin 에 설치한다(Mac 전용, 관리자 비밀번호 없음)
   ax-tool.py original <도구폴더> [--save]              전환한 뒤 옛 도구의 소스가 바뀌었는지 본다. --save 는 지금 모습을 기준으로 남긴다
+  ax-tool.py undo <폴더> [--save]                    마지막 배포에서 바뀐 것을 보여 준다. --save 는 그 전으로 되돌린 내용을 만든다(배포는 merge 로 한다)
   ax-tool.py answer <yes|no>                         "만들어 둔 도구가 있나요?"의 답을 기록한다(no 면 다시 묻지 않는다)
   ax-tool.py hook                                    (세션 시작 훅) 처음이면 첫 질문을, 그 뒤에는 표준과 다른 도구를 알린다
 """
@@ -454,7 +455,7 @@ def tool_name(d):
 
 def cmd_create(name, owner):
     if not re.fullmatch(TOOL_NAME, name): die("이름은 'ax-'로 시작하는 소문자·숫자·하이픈 5~43자여야 합니다: %s" % name)
-    if not owner or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner): die("담당자 이메일이 필요합니다(--owner 이메일)")
+    if owner != "TODO" and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner or ""): die("담당자 이메일이 필요합니다(--owner 이메일, 아직 모르면 TODO)")
     dest = pathlib.Path.cwd() / name
     if ".aside" in dest.parts: die("Aside 의 설정 폴더 안이라 만들지 않았습니다. 문서 폴더나 원본 도구가 있는 폴더로 옮겨 다시 하세요")
     if dest.exists(): die("이미 같은 이름의 폴더가 있어 그대로 둡니다: %s" % dest)
@@ -882,6 +883,31 @@ def cmd_merge(d, message, with_others=False):
     return watch_deploy(repo, main, same) if connected else first_deploy(d, repo, target, main)
 
 
+def cmd_undo(d, apply):
+    """마지막 배포를 거꾸로 적용한 커밋을 만든다. 이미 적용한 표 변경과 배포 주소는 남긴다."""
+    if not tool_name(d) or not (d / ".git").exists(): die("배포한 회사 표준 도구의 폴더에서 하세요")
+    if git(d, "status", "--porcelain")[1].strip(): die("아직 저장하지 않은 수정이 있어 멈췄습니다. save 로 먼저 저장하세요")
+    if github_git(d, "fetch", "-q", "origin", "main")[0] != 0: die("저장소에서 배포된 내용을 받지 못했습니다. 인터넷 연결을 확인하고 다시 하세요")
+    main, *parents = git(d, "rev-list", "--parents", "-1", "FETCH_HEAD")[1].split()
+    if not parents or git(d, "cat-file", "-e", parents[0] + ":ax-tool.json")[0] != 0 or git(d, "cat-file", "-e", parents[0] + ":platform/gate.mjs")[0] != 0: die("처음 배포한 버전이라 돌아갈 전 버전이 없습니다")
+    print("마지막 배포(%s)에서 바뀐 것:" % git(d, "show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%d %H:%M", main)[1].strip())
+    for x in git(d, "log", "--no-merges", "--format=%s", "%s..%s" % (parents[0], main))[1].splitlines(): print(" - " + x)
+    kept = git(d, "diff", "--name-only", parents[0], main, "--", "db/migrations")[1].split()
+    if kept: print("주의: 이 배포에서 자료를 담는 표도 바뀌었습니다. 표와 쌓인 자료는 그대로 두고 화면과 동작만 되돌립니다")
+    if not apply: return 0
+    if git(d, "merge", "-q", "--ff-only", main)[0] != 0 and git(d, "merge-base", "--is-ancestor", main, "HEAD")[0] != 0: die("저장만 하고 배포하지 않은 수정이 따로 있어 멈췄습니다. 'git merge --no-edit %s' 로 합친 뒤 다시 하세요" % main[:12])
+    waiting = git(d, "-c", "core.quotePath=false", "diff", "--name-only", main, "HEAD", "--", ".", ":!docs/RUNBOOK.md")[1].split("\n")
+    if any(waiting): die("저장만 하고 배포하지 않은 수정이 있어 되돌리지 않았습니다. 함께 배포되기 때문입니다: " + ", ".join(filter(None, waiting)))
+    keep = ["db/migrations", "docs/RUNBOOK.md"]
+    if git(d, "revert", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), main)[0] != 0:
+        git(d, "revert", "--abort"); die("전 버전과 겹치는 내용이 있어 되돌리지 못했습니다. 아무것도 바꾸지 않았습니다")
+    keep = [x for x in keep if git(d, "cat-file", "-e", "HEAD:" + x)[0] == 0]
+    if keep and git(d, "checkout", "HEAD", "--", *keep)[0] != 0: git(d, "revert", "--abort"); die("되돌리지 못했습니다. 아무것도 바꾸지 않았습니다")
+    if git(d, "diff", "--cached", "--quiet")[0] == 0: git(d, "revert", "--quit"); print("되돌릴 화면이나 동작이 없습니다"); return 0
+    if git(d, "commit", "-q", "-m", "마지막 배포 되돌리기")[0] != 0: git(d, "revert", "--abort"); die("되돌린 내용을 기록하지 못했습니다")
+    print("전 버전으로 되돌린 내용을 만들었습니다. 아직 이 컴퓨터에만 있습니다. 화면을 확인하고 merge 로 배포하세요"); return 0
+
+
 def check_db(d, url):
     """앱은 DB 비밀번호가 틀려도 켜지므로 넣기 전에 실제로 연결해 본다."""
     code, out = run_merged(["pnpm", "run", "db:check"], cwd=d, timeout=90, env={**os.environ, "DATABASE_URL": url, "TOOL_ID": tool_name(d)})
@@ -1101,7 +1127,7 @@ def cmd_hook():
     d = pathlib.Path(cwd).resolve()
     start = load_json(START)
     if start.get("answer") == "no": return 0        # 도구가 없다고 답한 사람에게는 다시 묻지 않는다
-    if start.get("answer") != "yes":
+    if start.get("answer") != "yes" and not (d / "ax-tool.json").exists():
         # 답을 듣기 전에는 하루에 한 번만 묻는다. 기록하지 못하면 세션마다 묻게 되므로 묻지 않는다
         if time.time() - start.get("asked", 0) >= 86400 and save_state(START, {"asked": int(time.time())}): print(FIRST_QUESTION)
         return 0
@@ -1161,6 +1187,7 @@ def main(argv):
     if c == "answer": return cmd_answer(a[0])
     d = folder(a[0])
     if c == "original": return cmd_original(d, keep_original)
+    if c == "undo": return cmd_undo(d, keep_original)
     if c == "save": return cmd_save(d, name, message)
     if c == "merge": return cmd_merge(d, message, others)
     if c == "check": return cmd_check(d, as_json, offline)
