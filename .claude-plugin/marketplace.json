@@ -4,14 +4,14 @@
     "name": "GLOW UP RIZZ 개발팀"
   },
   "metadata": {
-    "description": "실무자가 만드는 업무 도구의 기술 스택·DB 구조 표준, 기존 도구 점검과 전환, Railway·Supabase 연결을 돕는 회사 스킬 모음"
+    "description": "개발을 모르는 직원이 말로 업무 도구를 만들고, 고치고, 되돌리고, 동료와 함께 쓰게 돕는 회사 스킬 모음"
   },
   "plugins": [
     {
       "name": "ax-agent-kit",
       "source": "./",
-      "description": "실무자가 만드는 업무 도구의 기술 스택·DB 구조 표준, 기존 도구 점검과 전환, Railway·Supabase 연결을 돕는 회사 스킬 모음",
-      "version": "26.12.10"
+      "description": "개발을 모르는 직원이 말로 업무 도구를 만들고, 고치고, 되돌리고, 동료와 함께 쓰게 돕는 회사 스킬 모음",
+      "version": "26.12.11"
     }
   ]
 }
