@@ -9,7 +9,7 @@
 - 배포: "배포해 줘"(`ax-deploy`)라고 하면 검사하고 `main`에 합친 뒤 Railway에 올린다. `.github/workflows/ax-deploy.yml`이 있으면 GitHub Actions가 올린다. 되돌리기: Railway 대시보드의 Deployments에서 이전 배포를 Rollback. DB 변경은 되돌아가지 않는다.
 - 주소: (채우기) / Railway 프로젝트·서비스: (채우기) / Supabase 프로젝트: (채우기)
 - 백업: (채우기. Supabase 무료 요금제는 자동 백업이 없다)
-- 장애 시 확인: `/healthz`, `railway logs`, `pnpm run db:check`, Supabase 프로젝트가 멈췄는지(다시 켜기는 개발팀이 한다. 켠 뒤에도 열리지 않으면 다시 배포한다)
+- 장애 시 확인: `/healthz`, `railway logs`, `pnpm run db:check`, Supabase 프로젝트가 멈췄는지(부서 공통 계정으로 다시 켠다. 켠 뒤에도 열리지 않으면 다시 배포한다)
 - 담당자 연락: `OWNERS`
 - 알려진 제한: (채우기)
 
