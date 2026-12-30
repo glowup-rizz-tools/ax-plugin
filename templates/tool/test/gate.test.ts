@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import { createGate } from '../platform/gate.mjs';
 
 const listen = async (handler: http.RequestListener) => {
@@ -217,4 +218,52 @@ test('토큰이 없거나 짧으면 /api/push/ 는 닫혀 있다', async () => {
       assert.equal(t.seen.length, 0);
     } finally { t.close(); }
   }
+});
+
+test('피그마 플러그인은 켰을 때만 /api/plugin/ 에 닿고, 토큰은 앱이 확인하게 그대로 넘긴다', async () => {
+  const t = await setup({ env: { PLUGIN_API: 'on' } });
+  try {
+    const figma = { origin: 'null', 'sec-fetch-site': 'cross-site' }, raw = (path: string, headers: Record<string, string>, method = 'POST') => new Promise<number>((resolve, reject) => {
+      const { hostname, port } = new URL(t.front.url);
+      http.request({ hostname, port, path, method, headers }, (r) => { r.resume(); resolve(r.statusCode ?? 0); }).on('error', reject).end('{}');
+    });
+    const cookie = cookiesOf((await t.login()).back);
+    const r = await t.get('/api/plugin/figma/sheets', { ...figma, authorization: 'Bearer mine', 'x-ax-user': 'attacker@x.com', cookie: `${cookie}; theme=dark` }, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 200); assert.equal(r.headers.get('access-control-allow-origin'), '*'); assert.equal(r.headers.get('access-control-allow-credentials'), null);
+    assert.equal(t.seen[0]!.authorization, 'Bearer mine'); assert.equal(t.seen[0]!['x-ax-user'], undefined); assert.equal(t.seen[0]!.cookie, undefined); // 로그인한 사람의 신원을 빌려 쓰지 못한다
+    const ask = await t.get('/api/plugin/figma/sheets', { ...figma, 'access-control-request-method': 'PUT' }, { method: 'OPTIONS' });
+    assert.equal(ask.status, 204); assert.match(ask.headers.get('access-control-allow-headers')!, /authorization/); assert.match(ask.headers.get('access-control-allow-methods')!, /PUT/); assert.equal(t.seen.length, 1);
+    // 다른 주소는 전처럼 막는다. 모양을 바꾼 주소로 새지 않는다
+    for (const path of ['/api/design-files', '/api/pluginx/a', '/x/api/plugin/a']) assert.equal(await raw(path, { authorization: 'Bearer mine' }), 401, path);
+    assert.equal(await raw('/api/design-files', { ...figma, cookie }), 403); assert.equal((await t.get('/api/design-files', { cookie: '' })).headers.get('access-control-allow-origin'), null);
+    for (const path of ['/api/plugin', '/api/plugin/', '/API/plugin/figma', '/api/Plugin/figma', '/api/plugin//cs', '/api/plugin/../cs', '/api/plugin/x/../../cs', '/api/plugin/%2e%2e/cs', '/api/plugin/figma/']) for (const headers of [{ authorization: 'Bearer mine' }, { cookie }] as Record<string, string>[]) assert.equal(await raw(path, headers), 404, path);
+    assert.equal(await raw('/api/plugin\\figma', {}), 400); assert.equal(t.seen.length, 1);
+  } finally { t.close(); }
+});
+
+test('플러그인 주소는 켜지 않으면 닫혀 있고, 켜도 준비 전에는 까닭을 알려 준다', async () => {
+  for (const PLUGIN_API of ['', 'off', 'true']) {
+    const t = await setup({ env: { PLUGIN_API } });
+    try {
+      const cookie = cookiesOf((await t.login()).back);
+      for (const headers of [{ authorization: 'Bearer mine' }, { cookie }] as Record<string, string>[]) { const r = await t.get('/api/plugin/figma/sheets', headers); assert.equal(r.status, 404); assert.equal(r.headers.get('access-control-allow-origin'), null); }
+      assert.equal(t.seen.length, 0);
+    } finally { t.close(); }
+  }
+  const s = await setup({ env: { PLUGIN_API: 'on' }, ready: false });
+  try { const r = await s.get('/api/plugin/figma/sheets', { origin: 'null' }); assert.equal(r.status, 503); assert.equal(r.headers.get('access-control-allow-origin'), '*'); assert.equal((await s.get('/api/plugin/figma/sheets', { origin: 'null' }, { method: 'OPTIONS' })).status, 204); } finally { s.close(); }
+});
+
+test('방문자가 중간에 끊으면 앱으로 간 요청도 끝낸다', async () => {
+  const live = new Set<net.Socket>(), app = http.createServer((req, res) => { let size = 0; req.on('data', (d: Buffer) => { size += d.length; }); req.on('end', () => res.end(String(size))); }).on('connection', (c) => { live.add(c); c.on('close', () => live.delete(c)); }).listen(0, '127.0.0.1');
+  await new Promise((r) => app.once('listening', r));
+  const gate = createGate({ env: { LOGIN_ISSUER: 'http://127.0.0.1:1', TOOL_URL: 'http://127.0.0.1:2', TOOL_ID: 'demo', PLUGIN_API: 'on' }, upstream: { host: '127.0.0.1', port: (app.address() as { port: number }).port } }); gate.setReady(true);
+  const front = await listen((q, s) => { gate.handler(q, s).catch(() => s.end()); }), port = Number(new URL(front.url).port), until = async (isDone: () => boolean) => { for (let n = 0; n < 200 && !isDone(); n++) await new Promise((r) => setTimeout(r, 10)); };
+  try {
+    const visitors = Array.from({ length: 10 }, () => { const c = net.connect(port, '127.0.0.1').on('error', () => {}); c.write('POST /api/plugin/figma/connect HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\n{'); return c; });
+    await until(() => live.size === 10); assert.equal(live.size, 10);
+    for (const c of visitors) c.destroy();
+    await until(() => live.size === 0); assert.equal(live.size, 0);
+    const sizes = [0, 1, 70_000, 300_000]; assert.deepEqual(await Promise.all(sizes.map(async (n) => (await fetch(`${front.url}/api/plugin/figma/x`, { method: 'POST', body: 'a'.repeat(n) })).text())), sizes.map(String)); // 끝까지 보낸 요청은 그대로 된다
+  } finally { front.close(); app.closeAllConnections(); app.close(); }
 });
