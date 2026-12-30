@@ -8,6 +8,7 @@
 // - LOGIN_ISSUER 나 도구 주소가 없으면 닫힌 채로 503이다(안전한 쪽).
 // - 앱에는 확인한 회사 이메일을 x-ax-user 헤더로 알린다.
 // - 사람이 로그인하지 않는 컴퓨터(값을 보내는 맥미니, 웹훅)는 PUSH_TOKEN 으로 /api/push/ 아래에만 닿는다. 로그인한 사람도 토큰 없이는 이 주소를 부를 수 없다.
+// - 로그인 쿠키를 쓸 수 없는 프로그램(피그마 플러그인)은 PLUGIN_API=on 일 때만 /api/plugin/ 아래에 닿는다. 관문은 신원을 확인하지 않고 넘기며, 앱이 사람마다 준 토큰을 확인한다.
 // 의존성 없음(Node 표준 모듈만).
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -20,6 +21,9 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const IDLE_MS = 12 * 60 * 60 * 1000; // 이 시간 동안 쓰지 않은 로그인은 지운다
 const PUSH_PATH = /^\/api\/push(\/[\w-]+)+$/; // 점, % 를 받지 않아 다른 주소로 새지 않는다
 const PUSH_ZONE = /^\/api\/push(\/|$)/i; // 앱은 대소문자와 끝의 / 를 무시하므로, 모양이 다른 주소가 로그인 길로 넘어가지 않게 넓게 잡는다
+const PLUGIN_PATH = /^\/api\/plugin(\/[\w-]+)+$/;
+const PLUGIN_ZONE = /^\/api\/plugin(\/|$)/i;
+const PLUGIN_ASK = { 'access-control-allow-methods': 'GET, POST, PUT, DELETE', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600' };
 const LOGIN_SECONDS = 600; // 로그인 화면에 머물 수 있는 시간
 const RENEW_BEFORE_MS = 10_000;
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -52,6 +56,7 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
   const clientId = env.TOOL_ID || '';
   const configured = Boolean(issuer && base && clientId);
   const pushToken = (env.PUSH_TOKEN ?? '').length >= 32 ? env.PUSH_TOKEN : null;
+  const hasPlugin = env.PLUGIN_API === 'on';
   const secure = Boolean(base?.startsWith('https:'));
   const SESSION = secure ? '__Host-ax_session' : 'ax_session';
   const LOGIN = secure ? '__Host-ax_login' : 'ax_login';
@@ -164,10 +169,12 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
     res.end();
   }
 
-  function proxy(req, res, user) {
+  function proxy(req, res, user, isPlugin = false) {
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const name = k.toLowerCase();
+      if (isPlugin && name === 'authorization') { headers[k] = v; continue; }
+      if (isPlugin && name === 'cookie') continue;
       if (name === 'authorization' || name === 'x-ax-user') continue; // 방문자가 지어낸 신원은 앱에 넘기지 않는다
       if (name === 'cookie') { // 로그인 쿠키는 앱에 넘기지 않는다
         const rest = String(v).split(';').map((c) => c.trim()).filter((c) => c && ![SESSION, LOGIN, LEFT].includes(c.split('=')[0]));
@@ -182,17 +189,25 @@ export function createGate({ env = process.env, upstream = { host: '127.0.0.1', 
       ur.pipe(res);
     });
     up.on('error', () => { if (!res.headersSent) res.writeHead(502, TEXT); res.end('앱에 연결할 수 없습니다'); });
+    res.on('close', () => up.destroy()); // 방문자가 중간에 끊으면 앱으로 간 요청도 끝낸다
     req.pipe(up);
   }
 
   const refuse = (res, status, error) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...NO_STORE }); res.end(JSON.stringify({ error })); };
 
   async function handler(req, res) {
+    const isPlugin = hasPlugin && PLUGIN_ZONE.test((req.url ?? '/').split('?')[0]);
+    if (isPlugin) res.setHeader('access-control-allow-origin', '*'); // 막힌 까닭도 플러그인이 읽을 수 있게 한다
+    if (isPlugin && req.method === 'OPTIONS') { res.writeHead(204, PLUGIN_ASK); return res.end(); }
     if (!ready) { res.writeHead(503, { ...TEXT, 'retry-after': '2' }); return res.end('시작하는 중입니다'); }
     const path = (req.url ?? '/').split('?')[0];
     if (!path.startsWith('/') || /[\\#]/.test(path)) return refuse(res, 400, '주소 모양이 다릅니다');
     if (path === '/healthz') return proxy(req, res, null); // 상태 확인은 로그인 없이
     if (!configured) { res.writeHead(503, TEXT); return res.end('회사 로그인(LOGIN_ISSUER)이나 도구 주소가 설정되지 않아 닫혀 있습니다'); }
+    if (PLUGIN_ZONE.test(path)) {
+      if (!isPlugin || !PLUGIN_PATH.test(path)) return refuse(res, 404, '없는 주소입니다');
+      return proxy(req, res, null, true);
+    }
     const site = req.headers['sec-fetch-site'];
     const foreign = (site && site !== 'same-origin' && site !== 'none') || (req.headers.origin && req.headers.origin !== base);
     if (WRITE_METHODS.has(req.method ?? '') && foreign) return refuse(res, 403, '다른 사이트에서 보낸 요청은 받지 않습니다');
